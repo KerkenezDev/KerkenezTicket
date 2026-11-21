@@ -9,6 +9,7 @@ A local-first, zero-telemetry ticket and issue tracking desktop application and 
 - **Local-First & Private**: Stores all data on your machine in standard SQLite (`%APPDATA%\Kerkenez\ticket\tickets.db`). No cloud accounts, no external servers, and zero telemetry.
 - **Custom Projects & Apps**: Track issues across any number of projects without rigid presets. Add, customize, and badge projects with your own colors.
 - **Full CLI (`kticket`)**: Create, list, inspect, and transition tickets directly from your command line or scripts.
+- **Built-in MCP Server (`kticket --mcp`)**: Connect local AI coding agents directly to your tickets over stdio.
 - **Flexible UI**: Dual-pane layout with persistent splitter memory, live real-time system logs, automated single-file JSON backups, and multi-monitor DPI support.
 - **Single Executable Deployment**: Runs cleanly on Windows without external services, databases, or cloud accounts.
 
@@ -51,6 +52,35 @@ kticket register
 # 9. Complete uninstallation (removes registry, PATH, CLI, and data)
 kticket uninstall [--yes]
 ```
+
+---
+
+## MCP Server (AI Agents)
+
+`kticket --mcp` runs a local stdio MCP (Model Context Protocol) server so AI coding agents and assistants can read and manage your tickets directly.
+
+Make sure `kticket` is on your `PATH` by running `kticket register` once (or replace `"kticket"` below with the full path to `kticket.exe`, e.g. `%LOCALAPPDATA%\Programs\Kerkenez\ticket\kticket.exe`).
+
+Add this to your agent's MCP configuration (Claude Desktop, Cursor, Windsurf, Antigravity, Cline, etc.):
+
+```json
+{
+  "mcpServers": {
+    "kticket": {
+      "command": "kticket",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Or with Claude Code:
+
+```bash
+claude mcp add kticket -- kticket --mcp
+```
+
+Once connected, agents can list/search/inspect tickets and attachments, create/update/delete tickets, transition statuses, append work notes, manage tracked apps, export Markdown/ZIP reports, and view ticket statistics.
 
 ---
 

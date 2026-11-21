@@ -22,6 +22,11 @@ namespace KerkenezTicket.CLI
 
                 string command = args[0].ToLowerInvariant().TrimStart('-', '/');
 
+                if (command == "mcp")
+                {
+                    return Mcp.McpServer.Run();
+                }
+
                 switch (command)
                 {
                     case "add":
@@ -841,6 +846,7 @@ namespace KerkenezTicket.CLI
             Console.WriteLine("  kticket attach <id|number> <file_path>");
             Console.WriteLine("  kticket export [filepath]");
             Console.WriteLine("  kticket export-readable [id|--all] [-o <dir>] [-f zip|folder|md]");
+            Console.WriteLine("  kticket --mcp               Start stdio MCP server for AI agents");
             Console.WriteLine("  kticket register");
             Console.WriteLine("  kticket uninstall [--yes]");
             Console.WriteLine("  kticket help");

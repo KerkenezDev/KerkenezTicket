@@ -11,7 +11,17 @@ namespace KerkenezTicket.Services
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "Kerkenez");
 
-        public static readonly string AppDataFolder = Path.Combine(SuiteFolder, "ticket");
+        private static string ResolveAppDataFolder()
+        {
+            string? overrideDir = Environment.GetEnvironmentVariable("KTICKET_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(overrideDir))
+            {
+                return Path.GetFullPath(overrideDir.Trim());
+            }
+            return Path.Combine(SuiteFolder, "ticket");
+        }
+
+        public static readonly string AppDataFolder = ResolveAppDataFolder();
 
         public static readonly string DatabaseFilePath = Path.Combine(AppDataFolder, "tickets.db");
 
