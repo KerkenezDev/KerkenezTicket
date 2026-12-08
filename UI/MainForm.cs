@@ -28,6 +28,11 @@ namespace KerkenezTicket.UI
         private SettingsView _settingsView = null!;
         private LogsView _logsView = null!;
 
+        private Panel _pnlCliUpdateBanner = null!;
+        private Label _lblCliUpdateBanner = null!;
+        private Button _btnCliRetry = null!;
+        private Button _btnCliDismiss = null!;
+
         public MainForm(ConfigService? configService = null)
         {
             this.AutoScaleMode = AutoScaleMode.Dpi;
@@ -62,7 +67,11 @@ namespace KerkenezTicket.UI
                     {
                         try
                         {
-                            CliInstallerService.EnsureInstalledAndRegistered();
+                            var cliRes = CliInstallerService.EnsureInstalledAndRegisteredDetailed();
+                            if (!this.IsDisposed)
+                            {
+                                this.BeginInvoke(new Action(() => HandleCliInstallResult(cliRes)));
+                            }
                         }
                         catch { }
                     });
@@ -244,6 +253,9 @@ namespace KerkenezTicket.UI
             _contentPanel.Controls.Add(_settingsView);
             _contentPanel.Controls.Add(_logsView);
 
+            InitializeCliUpdateBanner();
+            _contentPanel.Controls.Add(_pnlCliUpdateBanner);
+
             // 4. Left Sidebar Navigation
             _sidebar = new SidebarNav();
             _sidebar.IsCollapsed = _configService.Settings.CollapseSidebarByDefault;
@@ -363,6 +375,124 @@ namespace KerkenezTicket.UI
             else if (index == 4)
             {
                 _logsView.BringToFront();
+            }
+        }
+
+        private void InitializeCliUpdateBanner()
+        {
+            _pnlCliUpdateBanner = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 44,
+                BackColor = Color.FromArgb(255, 251, 235),
+                Padding = new Padding(14, 6, 14, 6),
+                Visible = false
+            };
+
+            _pnlCliUpdateBanner.Paint += (s, e) =>
+            {
+                using var accent = new SolidBrush(Color.FromArgb(245, 158, 11));
+                e.Graphics.FillRectangle(accent, 0, 0, 4, _pnlCliUpdateBanner.Height);
+                using var border = new Pen(Color.FromArgb(253, 230, 138), 1);
+                e.Graphics.DrawLine(border, 0, _pnlCliUpdateBanner.Height - 1, _pnlCliUpdateBanner.Width, _pnlCliUpdateBanner.Height - 1);
+            };
+
+            var pnlActions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Padding = new Padding(8, 2, 0, 0),
+                Margin = new Padding(0)
+            };
+
+            _btnCliRetry = new Button
+            {
+                Text = "↻ Retry",
+                AutoSize = true,
+                Height = 28,
+                Padding = new Padding(10, 0, 10, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(217, 119, 6),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 6, 0)
+            };
+            _btnCliRetry.FlatAppearance.BorderSize = 0;
+            _btnCliRetry.Click += async (s, e) => await RetryCliInstallAsync();
+
+            _btnCliDismiss = new Button
+            {
+                Text = "Dismiss",
+                AutoSize = true,
+                Height = 28,
+                Padding = new Padding(8, 0, 8, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F),
+                BackColor = Color.FromArgb(254, 243, 199),
+                ForeColor = Color.FromArgb(146, 64, 14),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0)
+            };
+            _btnCliDismiss.FlatAppearance.BorderColor = Color.FromArgb(252, 211, 77);
+            _btnCliDismiss.Click += (s, e) => _pnlCliUpdateBanner.Visible = false;
+
+            pnlActions.Controls.Add(_btnCliRetry);
+            pnlActions.Controls.Add(_btnCliDismiss);
+
+            _lblCliUpdateBanner = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(146, 64, 14),
+                Text = ""
+            };
+
+            _pnlCliUpdateBanner.Controls.Add(_lblCliUpdateBanner);
+            _pnlCliUpdateBanner.Controls.Add(pnlActions);
+        }
+
+        private void HandleCliInstallResult(CliInstallResult result)
+        {
+            if (result.IsLocked || result.LegacyCleanupPending)
+            {
+                LogService.Warn("CLI", result.Message);
+                _lblCliUpdateBanner.Text = $"⚠️  {result.Message}";
+                _pnlCliUpdateBanner.Visible = true;
+            }
+            else
+            {
+                if (result.Status == CliInstallStatus.Migrated || result.Status == CliInstallStatus.Installed)
+                {
+                    LogService.Success("CLI", result.Message);
+                }
+                _pnlCliUpdateBanner.Visible = false;
+            }
+
+            _settingsView.UpdateCliStatus(result);
+        }
+
+        private async Task RetryCliInstallAsync()
+        {
+            _btnCliRetry.Enabled = false;
+            try
+            {
+                var res = await Task.Run(() => CliInstallerService.EnsureInstalledAndRegisteredDetailed());
+                if (!this.IsDisposed)
+                {
+                    HandleCliInstallResult(res);
+                }
+            }
+            finally
+            {
+                if (!this.IsDisposed)
+                {
+                    _btnCliRetry.Enabled = true;
+                }
             }
         }
     }

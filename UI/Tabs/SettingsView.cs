@@ -59,6 +59,12 @@ namespace KerkenezTicket.UI.Tabs
         private Button _btnRefreshBackups = null!;
         private Label _lblBackupStatus = null!;
 
+        // Card 4: CLI & MCP
+        private Label _lblCliPathInfo = null!;
+        private Label _lblCliStatus = null!;
+        private Button _btnCliRetryUpdate = null!;
+        private CliInstallResult? _lastCliResult;
+
         // Action Bar
         private Button _btnSave = null!;
         private Button _btnReset = null!;
@@ -727,27 +733,82 @@ namespace KerkenezTicket.UI.Tabs
 
             mainFlow.Controls.Add(card3);
 
-            // ==================== Card 4: Terminal CLI (kticket) Quick Reference ====================
+            // ==================== Card 4: Terminal CLI & MCP Server (kticket) ====================
             var card4 = CreateCardPanel(CardWidth);
-            card4.Controls.Add(CreateSectionHeader("💻  Terminal CLI (kticket) Quick Reference"));
+            card4.Controls.Add(CreateSectionHeader("💻  Terminal CLI & MCP Server (kticket)"));
 
             var lblCliDesc = new Label
             {
-                Text = "kticket is registered in your Windows User PATH and can be run from PowerShell, CMD, or Windows Terminal.",
+                Text = "kticket is installed in the shared Kerkenez suite bin folder (%LOCALAPPDATA%\\Programs\\Kerkenez\\bin) and registered in your Windows User PATH.",
                 Font = new Font("Segoe UI", 8.5F),
                 ForeColor = Color.FromArgb(70, 75, 85),
                 Width = CardWidth - 48,
-                Height = 24,
-                Margin = new Padding(0, 0, 0, 10)
+                Height = 32,
+                Margin = new Padding(0, 0, 0, 6)
             };
             card4.Controls.Add(lblCliDesc);
+
+            _lblCliPathInfo = new Label
+            {
+                Text = $"Binary: {CliInstallerService.CliExecutablePath}",
+                Font = new Font("Consolas", 8.5F),
+                ForeColor = Color.FromArgb(55, 65, 81),
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            card4.Controls.Add(_lblCliPathInfo);
+
+            var rowCliStatus = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+
+            _lblCliStatus = new Label
+            {
+                Text = "Checking CLI status...",
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(40, 167, 69),
+                AutoSize = true,
+                MaximumSize = new Size(CardWidth - 180, 0),
+                Margin = new Padding(0, 4, 10, 0)
+            };
+
+            _btnCliRetryUpdate = new Button
+            {
+                Text = "↻ Retry Update",
+                AutoSize = true,
+                Height = 26,
+                Padding = new Padding(8, 0, 8, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                BackColor = Color.FromArgb(217, 119, 6),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand,
+                Visible = false,
+                Margin = new Padding(0)
+            };
+            _btnCliRetryUpdate.FlatAppearance.BorderSize = 0;
+            _btnCliRetryUpdate.Click += (s, e) =>
+            {
+                var res = CliInstallerService.EnsureInstalledAndRegisteredDetailed();
+                UpdateCliStatus(res);
+                _lblSaveToast.Text = (res.IsLocked || res.LegacyCleanupPending) ? $"⚠️ {res.Message}" : $"✓ {res.Message}";
+            };
+
+            rowCliStatus.Controls.Add(_lblCliStatus);
+            rowCliStatus.Controls.Add(_btnCliRetryUpdate);
+            card4.Controls.Add(rowCliStatus);
 
             var txtCliHelp = new TextBox
             {
                 Multiline = true,
                 ReadOnly = true,
                 Width = CardWidth - 48,
-                Height = 210,
+                Height = 225,
                 BackColor = Color.FromArgb(30, 32, 38),
                 ForeColor = Color.FromArgb(235, 238, 242),
                 Font = new Font("Cascadia Code, Consolas, Courier New", 8.5F),
@@ -767,7 +828,7 @@ kticket list --type bug --status todo
 # 3. View ticket details & work notes
 kticket view KT-1
 
-# 4. Update status (todo | doing | done | killed)
+# 4. Update status (backlog | todo | doing | done | killed)
 kticket status KT-1 doing
 kticket done KT-1
 kticket kill KT-1
@@ -776,7 +837,10 @@ kticket kill KT-1
 kticket export
 kticket export my_tickets.json
 
-# 6. Check / re-register CLI in PATH
+# 6. Start stdio MCP server for AI agents
+kticket --mcp
+
+# 7. Check / re-register CLI in PATH
 kticket register"
             };
             card4.Controls.Add(txtCliHelp);
@@ -786,8 +850,48 @@ kticket register"
                 Width = CardWidth - 48,
                 AutoSize = true,
                 FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
+                WrapContents = true,
                 Margin = new Padding(0, 0, 0, 4)
+            };
+
+            var btnCopyMcpConfig = new Button
+            {
+                Text = "📋  Copy MCP Config",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(0, 102, 204),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 6)
+            };
+            btnCopyMcpConfig.FlatAppearance.BorderSize = 0;
+            btnCopyMcpConfig.Click += (s, e) =>
+            {
+                Clipboard.SetText(CliInstallerService.GetMcpConfigJson(useFullPath: false));
+                _lblSaveToast.Text = "✓ MCP JSON config copied to clipboard!";
+            };
+
+            var btnCopyCliPath = new Button
+            {
+                Text = "📂  Copy CLI Path",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F),
+                BackColor = Color.FromArgb(245, 247, 250),
+                ForeColor = Color.FromArgb(50, 54, 62),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 6)
+            };
+            btnCopyCliPath.FlatAppearance.BorderColor = Color.FromArgb(215, 222, 230);
+            btnCopyCliPath.Click += (s, e) =>
+            {
+                Clipboard.SetText(CliInstallerService.CliExecutablePath);
+                _lblSaveToast.Text = "✓ CLI executable path copied to clipboard!";
             };
 
             var btnCopySample = new Button
@@ -801,7 +905,7 @@ kticket register"
                 BackColor = Color.FromArgb(240, 243, 248),
                 ForeColor = Color.FromArgb(0, 102, 204),
                 Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, 10, 0)
+                Margin = new Padding(0, 0, 8, 6)
             };
             btnCopySample.FlatAppearance.BorderColor = Color.FromArgb(190, 210, 235);
             btnCopySample.Click += (s, e) =>
@@ -812,7 +916,7 @@ kticket register"
 
             var btnRegisterCli = new Button
             {
-                Text = "⚡  Register CLI in PATH Now",
+                Text = "⚡  Register / Update CLI in PATH",
                 AutoSize = true,
                 Height = 30,
                 Padding = new Padding(12, 0, 12, 0),
@@ -820,15 +924,21 @@ kticket register"
                 Font = new Font("Segoe UI", 8.5F),
                 BackColor = Color.FromArgb(245, 247, 250),
                 ForeColor = Color.FromArgb(50, 54, 62),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 0, 6)
             };
             btnRegisterCli.FlatAppearance.BorderColor = Color.FromArgb(215, 222, 230);
             btnRegisterCli.Click += (s, e) =>
             {
-                bool ok = CliInstallerService.EnsureInstalledAndRegistered();
-                _lblSaveToast.Text = ok ? "✓ kticket registered in User PATH!" : "⚠️ Registration completed.";
+                var res = CliInstallerService.EnsureInstalledAndRegisteredDetailed();
+                UpdateCliStatus(res);
+                _lblSaveToast.Text = res.IsLocked || res.LegacyCleanupPending
+                    ? $"⚠️ {res.Message}"
+                    : (res.Success ? $"✓ {res.Message}" : $"⚠️ {res.Message}");
             };
 
+            rowCliActions.Controls.Add(btnCopyMcpConfig);
+            rowCliActions.Controls.Add(btnCopyCliPath);
             rowCliActions.Controls.Add(btnCopySample);
             rowCliActions.Controls.Add(btnRegisterCli);
             card4.Controls.Add(rowCliActions);
@@ -1070,6 +1180,48 @@ kticket register"
             };
 
             LoadExistingBackups();
+            UpdateCliStatus(_lastCliResult);
+        }
+
+        public void UpdateCliStatus(CliInstallResult? result = null)
+        {
+            if (result != null)
+            {
+                _lastCliResult = result;
+            }
+
+            if (_lblCliStatus == null || _lblCliPathInfo == null) return;
+
+            _lblCliPathInfo.Text = $"Binary: {CliInstallerService.CliExecutablePath}";
+
+            var effective = result ?? _lastCliResult;
+            if (effective != null && (effective.IsLocked || effective.LegacyCleanupPending))
+            {
+                _lblCliStatus.ForeColor = Color.FromArgb(180, 83, 9);
+                _lblCliStatus.Text = $"⚠️  {effective.Message}";
+                _btnCliRetryUpdate.Visible = true;
+                return;
+            }
+
+            _btnCliRetryUpdate.Visible = false;
+            bool installed = CliInstallerService.IsCliInstalled();
+            bool pathOk = CliInstallerService.IsPathRegistered();
+
+            if (installed && pathOk)
+            {
+                _lblCliStatus.ForeColor = Color.FromArgb(34, 134, 58);
+                _lblCliStatus.Text = "✓ Installed in shared suite bin folder and registered in User PATH.";
+            }
+            else if (installed)
+            {
+                _lblCliStatus.ForeColor = Color.FromArgb(180, 83, 9);
+                _lblCliStatus.Text = "⚠️ Installed, but shared suite bin folder is not yet in User PATH.";
+            }
+            else
+            {
+                _lblCliStatus.ForeColor = Color.FromArgb(180, 83, 9);
+                _lblCliStatus.Text = "⚠️ Not yet installed in shared suite bin folder. Click 'Register / Update CLI in PATH'.";
+            }
         }
 
         private void UpdateScalePreview()

@@ -94,7 +94,7 @@ namespace KerkenezTicket
             }
 
             var res = MessageBox.Show(
-                "Are you sure you want to completely uninstall Kerkenez Ticket?\n\nThis will remove the Windows Settings app registration, CLI from user PATH, %LOCALAPPDATA%\\Programs\\Kerkenez\\ticket, and all ticket databases, backups, and settings from %APPDATA%\\Kerkenez\\ticket.",
+                "Are you sure you want to completely uninstall Kerkenez Ticket?\n\nThis will remove the Windows Settings app registration, kticket CLI from %LOCALAPPDATA%\\Programs\\Kerkenez\\bin (keeping other Kerkenez CLIs intact), and all ticket databases, backups, and settings from %APPDATA%\\Kerkenez\\ticket.",
                 "Uninstall Kerkenez Ticket",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning);

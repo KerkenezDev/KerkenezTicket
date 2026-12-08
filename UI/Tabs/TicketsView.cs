@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -8,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using KerkenezTicket.Models;
 using KerkenezTicket.Services;
+using KerkenezTicket.UI.Controls;
 
 namespace KerkenezTicket.UI.Tabs
 {
@@ -51,9 +53,42 @@ namespace KerkenezTicket.UI.Tabs
         private ListView _lvTickets = null!;
         private ImageList _spacerImageList = null!;
 
-        // Right Detail Panel
+        // Right Detail Panel & Sticky Top Bar
+        private Panel _pnlDetailContainer = null!;
+        private Panel _pnlDetailTopBar = null!;
+        private FlowLayoutPanel _flowTopLeft = null!;
+        private FlowLayoutPanel _flowTopRight = null!;
+        private ExpandToggleButton _btnToggleExpand = null!;
+        private Label _lblExpandedHint = null!;
+        private Button _btnInlineSave = null!;
+        private Button _btnInlineCancel = null!;
+        private ToolTip _detailTopToolTip = null!;
         private Panel _pnlDetailScroll = null!;
         private FlowLayoutPanel _detailFlow = null!;
+        private bool _isUpdatingDetailLayout = false;
+
+        // Expand / Collapse Animation State (150ms composited RTL)
+        private const double ExpandAnimDurationMs = 150.0;
+        private bool _isDetailExpanded = false;
+        private bool _isAnimatingExpand = false;
+        private bool _animTargetExpanded = false;
+        private bool _highResTimerActive = false;
+        private DetailSlideOverlay _animOverlay = null!;
+        private readonly Stopwatch _expandStopwatch = new Stopwatch();
+        private readonly System.Windows.Forms.Timer _expandAnimTimer;
+
+        // Splitter Layout & User Persistence State
+        private bool _isSplitterLayoutReady = false;
+        private bool _isApplyingSplitterDistance = false;
+        private bool _userDraggingSplitter = false;
+        private bool _pendingSplitterApply = false;
+        private int _userDesiredListWidth = 0;
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeBeginPeriod(uint uPeriod);
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeEndPeriod(uint uPeriod);
 
         // Right Batch Panel
         private Panel _pnlBatchScroll = null!;
@@ -80,6 +115,7 @@ namespace KerkenezTicket.UI.Tabs
 
         // Card 1: Header & Quick Actions
         private Panel _cardHeader = null!;
+        private FlowLayoutPanel _rowBadges = null!;
         private Label _lblDetailId = null!;
         private Label _lblStatusBadge = null!;
         private Label _lblPriorityBadge = null!;
@@ -98,15 +134,52 @@ namespace KerkenezTicket.UI.Tabs
         private Label _lblMetaDates = null!;
         private Label _lblMetaTags = null!;
 
-        // Card 2: Description
-        private Panel _cardDescription = null!;
-        private TextBox _txtDetailDescription = null!;
+        // Card 1 Inline Edit Controls
+        private FlowLayoutPanel _pnlEditHeaderArea = null!;
+        private TextBox _txtEditTitle = null!;
+        private ComboBox _cboEditApp = null!;
+        private ComboBox _cboEditType = null!;
+        private ComboBox _cboEditPriority = null!;
+        private ComboBox _cboEditStatus = null!;
+        private TextBox _txtEditTags = null!;
 
-        // Card 3: Notes & Quick Note Logger
+        // Card 2: Description (Markdown Read + Inline Edit)
+        private Panel _cardDescription = null!;
+        private Panel _pnlDescReadBox = null!;
+        private MarkdownViewer _mdDetailDescription = null!;
+        private Panel _pnlDescEditArea = null!;
+        private FlowLayoutPanel _pnlDescToolbar = null!;
+        private Button _btnDescModeWrite = null!;
+        private Button _btnDescModePreview = null!;
+        private Button _btnDescModeSplit = null!;
+        private Panel _pnlDescEditBody = null!;
+        private BubbleScrollTextBox _txtEditDescription = null!;
+        private Panel _pnlDescPreviewBox = null!;
+        private MarkdownViewer _mdDescEditPreview = null!;
+        private readonly System.Windows.Forms.Timer _previewDebounceTimer;
+
+        // Card 3: Notes & Quick Note Logger (Markdown Read + Inline Edit)
         private Panel _cardNotes = null!;
-        private TextBox _txtDetailNotes = null!;
+        private Panel _pnlNotesReadBox = null!;
+        private MarkdownViewer _mdDetailNotes = null!;
+        private FlowLayoutPanel _rowAddNote = null!;
         private TextBox _txtNewNote = null!;
         private Button _btnAddNote = null!;
+        private Panel _pnlNotesEditArea = null!;
+        private Button _btnNotesModeWrite = null!;
+        private Button _btnNotesModePreview = null!;
+        private Panel _pnlNotesEditBody = null!;
+        private BubbleScrollTextBox _txtEditNotes = null!;
+        private Panel _pnlNotesPreviewBox = null!;
+        private MarkdownViewer _mdNotesEditPreview = null!;
+
+        // Inline Edit State
+        private enum MarkdownEditMode { Write, Preview, Split }
+        private bool _isEditingInline = false;
+        private MarkdownEditMode _descEditMode = MarkdownEditMode.Write;
+        private bool _notesPreviewActive = false;
+        private TicketItem? _editingBaselineTicket;
+        private bool _suppressSelectionPrompt = false;
 
         // Card 4: Attachments
         private Panel _cardAttachments = null!;
@@ -136,12 +209,23 @@ namespace KerkenezTicket.UI.Tabs
                 ApplySelectionChange();
             };
 
+            _expandAnimTimer = new System.Windows.Forms.Timer { Interval = 8 };
+            _expandAnimTimer.Tick += OnExpandAnimTick;
+
+            _previewDebounceTimer = new System.Windows.Forms.Timer { Interval = 120 };
+            _previewDebounceTimer.Tick += (s, e) =>
+            {
+                _previewDebounceTimer.Stop();
+                RefreshEditMarkdownPreviews();
+            };
+
             InitializeComponent();
             RefreshAll();
         }
 
         private void InitializeComponent()
         {
+            this.Size = new Size(1000, 650);
             this.Dock = DockStyle.Fill;
             this.BackColor = Color.FromArgb(248, 249, 250);
             this.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
@@ -284,29 +368,98 @@ namespace KerkenezTicket.UI.Tabs
             _split = new SplitContainer
             {
                 Dock = DockStyle.Fill,
+                Size = new Size(1000, 600),
+                SplitterDistance = 420,
                 Orientation = Orientation.Vertical,
                 BackColor = Color.FromArgb(222, 226, 230),
                 SplitterWidth = 6,
-                FixedPanel = FixedPanel.Panel2
+                FixedPanel = FixedPanel.Panel1
+            };
+
+            _split.SplitterMoving += (s, e) =>
+            {
+                if (_isSplitterLayoutReady && !_isApplyingSplitterDistance && !_isDetailExpanded && !_isAnimatingExpand)
+                {
+                    _userDraggingSplitter = true;
+                }
             };
 
             _split.SplitterMoved += (s, e) =>
             {
-                int totalW = _split.ClientSize.Width > 0 ? _split.ClientSize.Width : _split.Width;
-                if (totalW > 200)
+                if (_isDetailExpanded || _isAnimatingExpand)
                 {
-                    int rightW = totalW - _split.SplitterDistance - _split.SplitterWidth;
-                    if (rightW >= 100 && rightW <= totalW - 100)
+                    _userDraggingSplitter = false;
+                    return;
+                }
+
+                if (_isSplitterLayoutReady && !_isApplyingSplitterDistance && _userDraggingSplitter)
+                {
+                    _userDraggingSplitter = false;
+                    int totalW = _split.ClientSize.Width > 0 ? _split.ClientSize.Width : _split.Width;
+                    int listW = _split.SplitterDistance;
+                    int rightW = totalW - listW - _split.SplitterWidth;
+                    if (totalW > 300 && listW >= 180 && rightW >= 180)
                     {
+                        _userDesiredListWidth = listW;
+                        _configService.Settings.TicketListPanelWidth = listW;
+                        _configService.Settings.TicketsSplitterDistance = listW;
                         _configService.Settings.TicketDetailPanelWidth = rightW;
-                        _configService.Settings.TicketsSplitterDistance = _split.SplitterDistance;
                         _configService.SaveConfig(_configService.Settings);
-                        LogService.Info("UI", $"Right sidebar width saved: {rightW}px");
+                        LogService.Info("UI", $"Ticket list width saved: {listW}px (detail: {rightW}px)");
                     }
                 }
+                else
+                {
+                    _userDraggingSplitter = false;
+                }
+
+                SyncDetailContainerBounds();
                 UpdateDetailLayout();
             };
-            _split.Resize += (s, e) => UpdateDetailLayout();
+
+            _split.Resize += (s, e) =>
+            {
+                if (_isAnimatingExpand)
+                {
+                    FinishExpandAnimationImmediate();
+                }
+
+                if (_isSplitterLayoutReady && !_isApplyingSplitterDistance && !_userDraggingSplitter && _userDesiredListWidth > 0)
+                {
+                    int totalW = _split.ClientSize.Width > 0 ? _split.ClientSize.Width : _split.Width;
+                    int requiredMinRight = Math.Max(200, _split.Panel2MinSize);
+                    if (_split.SplitterDistance < _userDesiredListWidth &&
+                        totalW >= _userDesiredListWidth + _split.SplitterWidth + requiredMinRight)
+                    {
+                        _isApplyingSplitterDistance = true;
+                        try
+                        {
+                            _split.SplitterDistance = _userDesiredListWidth;
+                        }
+                        catch { }
+                        finally
+                        {
+                            _isApplyingSplitterDistance = false;
+                        }
+                    }
+                }
+
+                SyncDetailContainerBounds();
+                UpdateDetailLayout();
+            };
+
+            _split.LocationChanged += (s, e) =>
+            {
+                if (!_isAnimatingExpand) SyncDetailContainerBounds();
+            };
+            _split.Panel2.Resize += (s, e) =>
+            {
+                if (!_isAnimatingExpand) SyncDetailContainerBounds();
+            };
+            _split.Panel2.LocationChanged += (s, e) =>
+            {
+                if (!_isAnimatingExpand) SyncDetailContainerBounds();
+            };
 
             // Master ListView (Panel1)
             var pnlListHolder = new Panel
@@ -365,27 +518,155 @@ namespace KerkenezTicket.UI.Tabs
             pnlListHolder.Controls.Add(_lvTickets);
             _split.Panel1.Controls.Add(pnlListHolder);
 
-            // Detail & Batch Panels (Panel2)
+            // Detail & Batch Panels
             InitializeDetailPanel();
             InitializeBatchPanel();
+            EnableDoubleBuffer(_pnlDetailContainer);
             EnableDoubleBuffer(_pnlDetailScroll);
             EnableDoubleBuffer(_pnlBatchScroll);
-            _split.Panel2.Controls.Add(_pnlDetailScroll);
             _split.Panel2.Controls.Add(_pnlBatchScroll);
+
+            _pnlDetailContainer.Dock = DockStyle.None;
+            _pnlDetailContainer.Anchor = AnchorStyles.None;
+
+            _animOverlay = new DetailSlideOverlay
+            {
+                Dock = DockStyle.None,
+                Visible = false
+            };
 
             this.Controls.Add(_split);
             this.Controls.Add(_topPanel);
+            this.Controls.Add(_pnlDetailContainer);
+            this.Controls.Add(_animOverlay);
+            _pnlDetailContainer.BringToFront();
+            SyncDetailContainerBounds();
         }
 
 
         private void InitializeDetailPanel()
         {
+            _pnlDetailContainer = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(248, 249, 250),
+                Padding = new Padding(0)
+            };
+            _pnlDetailContainer.Paint += (s, e) =>
+            {
+                if (_isDetailExpanded || _isAnimatingExpand)
+                {
+                    using var p = new Pen(Color.FromArgb(203, 213, 225), 1);
+                    e.Graphics.DrawLine(p, 0, 0, 0, _pnlDetailContainer.Height - 1);
+                }
+            };
+
+            _pnlDetailTopBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 44,
+                BackColor = Color.FromArgb(248, 249, 250),
+                Padding = new Padding(16, 7, 16, 8),
+                Visible = false
+            };
+            _pnlDetailTopBar.Paint += (s, e) =>
+            {
+                using var p = new Pen(Color.FromArgb(226, 232, 240), 1);
+                e.Graphics.DrawLine(p, 0, _pnlDetailTopBar.Height - 1, _pnlDetailTopBar.Width, _pnlDetailTopBar.Height - 1);
+                if (_isDetailExpanded || _isAnimatingExpand)
+                {
+                    using var lp = new Pen(Color.FromArgb(203, 213, 225), 1);
+                    e.Graphics.DrawLine(lp, 0, 0, 0, _pnlDetailTopBar.Height - 1);
+                }
+            };
+
+            _flowTopLeft = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Left,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+
+            _lblExpandedHint = new Label
+            {
+                Text = "✏️ Editing ticket • Ctrl+S to save",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Margin = new Padding(0, 5, 8, 0),
+                Visible = false
+            };
+            _flowTopLeft.Controls.Add(_lblExpandedHint);
+
+            _flowTopRight = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+
+            _btnInlineSave = new Button
+            {
+                Text = "💾 Save Changes",
+                AutoSize = true,
+                Height = 28,
+                Padding = new Padding(10, 0, 10, 0),
+                BackColor = Color.FromArgb(0, 102, 204),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 6, 0),
+                Visible = false
+            };
+            _btnInlineSave.FlatAppearance.BorderSize = 0;
+            _btnInlineSave.Click += (s, e) => SaveInlineEdit();
+
+            _btnInlineCancel = new Button
+            {
+                Text = "Cancel",
+                AutoSize = true,
+                Height = 28,
+                Padding = new Padding(10, 0, 10, 0),
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(71, 85, 105),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0),
+                Visible = false
+            };
+            _btnInlineCancel.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            _btnInlineCancel.Click += (s, e) => CancelInlineEdit();
+
+            _flowTopRight.Controls.Add(_btnInlineSave);
+            _flowTopRight.Controls.Add(_btnInlineCancel);
+
+            _pnlDetailTopBar.Controls.Add(_flowTopLeft);
+            _pnlDetailTopBar.Controls.Add(_flowTopRight);
+
+            _detailTopToolTip = new ToolTip();
+
             _pnlDetailScroll = new Panel
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
                 BackColor = Color.FromArgb(248, 249, 250),
                 Padding = new Padding(16, 14, 16, 20)
+            };
+            _pnlDetailScroll.Paint += (s, e) =>
+            {
+                if (_isDetailExpanded || _isAnimatingExpand)
+                {
+                    using var lp = new Pen(Color.FromArgb(203, 213, 225), 1);
+                    e.Graphics.DrawLine(lp, 0, 0, 0, _pnlDetailScroll.Height - 1);
+                }
             };
 
             _detailFlow = new FlowLayoutPanel
@@ -401,8 +682,7 @@ namespace KerkenezTicket.UI.Tabs
             // ==================== Card 1: Header & Quick Actions ====================
             _cardHeader = CreateCardContainer();
 
-            // Top Badges Row
-            var rowBadges = new FlowLayoutPanel
+            _rowBadges = new FlowLayoutPanel
             {
                 AutoSize = true,
                 FlowDirection = FlowDirection.LeftToRight,
@@ -410,20 +690,30 @@ namespace KerkenezTicket.UI.Tabs
                 Margin = new Padding(0, 0, 0, 8)
             };
 
+            _btnToggleExpand = new ExpandToggleButton
+            {
+                Margin = new Padding(0, 0, 6, 0)
+            };
+            _btnToggleExpand.Click += (s, e) => ToggleDetailExpand();
+            _detailTopToolTip.SetToolTip(_btnToggleExpand, "Expand ticket panel (Alt+E)");
+
             _lblDetailId = CreatePillBadge("KT-0", Color.FromArgb(0, 102, 204), Color.FromArgb(235, 245, 255));
+            _lblDetailId.SizeChanged += (s, e) => SyncTogglePillSize();
             _lblStatusBadge = CreatePillBadge("To Do", Color.FromArgb(70, 130, 180), Color.FromArgb(235, 243, 250));
             _lblPriorityBadge = CreatePillBadge("Medium", Color.FromArgb(0, 120, 215), Color.FromArgb(235, 243, 250));
             _lblAppBadge = CreatePillBadge("general", Color.FromArgb(100, 100, 100), Color.FromArgb(245, 245, 245));
             _lblTypeBadge = CreatePillBadge("Bug", Color.FromArgb(217, 83, 79), Color.FromArgb(254, 242, 242));
 
-            rowBadges.Controls.Add(_lblDetailId);
-            rowBadges.Controls.Add(_lblStatusBadge);
-            rowBadges.Controls.Add(_lblPriorityBadge);
-            rowBadges.Controls.Add(_lblAppBadge);
-            rowBadges.Controls.Add(_lblTypeBadge);
-            _cardHeader.Controls.Add(rowBadges);
+            _rowBadges.Controls.Add(_btnToggleExpand);
+            _rowBadges.Controls.Add(_lblDetailId);
+            _rowBadges.Controls.Add(_lblStatusBadge);
+            _rowBadges.Controls.Add(_lblPriorityBadge);
+            _rowBadges.Controls.Add(_lblAppBadge);
+            _rowBadges.Controls.Add(_lblTypeBadge);
+            _cardHeader.Controls.Add(_rowBadges);
+            LayoutDetailTopBar();
 
-            // Title Label
+            // Read-mode Title Label
             _lblDetailTitle = new Label
             {
                 Text = "Select a ticket from the list",
@@ -465,7 +755,7 @@ namespace KerkenezTicket.UI.Tabs
             _pnlActionButtons.Controls.Add(_btnActionDelete);
             _cardHeader.Controls.Add(_pnlActionButtons);
 
-            // Metadata info
+            // Read-mode Metadata info
             _lblMetaDates = new Label
             {
                 Text = "Created: -   •   Updated: -",
@@ -485,54 +775,258 @@ namespace KerkenezTicket.UI.Tabs
 
             _cardHeader.Controls.Add(_lblMetaDates);
             _cardHeader.Controls.Add(_lblMetaTags);
+
+            // Inline Edit Header Area (hidden in read mode)
+            _pnlEditHeaderArea = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                Visible = false,
+                Margin = new Padding(0, 2, 0, 2)
+            };
+
+            var lblEditTitle = new Label { Text = "Title *", Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = Color.FromArgb(55, 65, 81), AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
+            _txtEditTitle = new TextBox { Width = 540, Font = new Font("Segoe UI", 11F, FontStyle.Bold), Margin = new Padding(0, 0, 0, 10) };
+
+            var rowEditMeta = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            _cboEditApp = new ComboBox { Width = 140, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F) };
+            _cboEditType = new ComboBox { Width = 130, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F) };
+            _cboEditPriority = new ComboBox { Width = 110, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F) };
+            _cboEditStatus = new ComboBox { Width = 115, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F) };
+            rowEditMeta.Controls.Add(CreateInlineEditField("App", _cboEditApp));
+            rowEditMeta.Controls.Add(CreateInlineEditField("Type", _cboEditType));
+            rowEditMeta.Controls.Add(CreateInlineEditField("Priority", _cboEditPriority));
+            rowEditMeta.Controls.Add(CreateInlineEditField("Status", _cboEditStatus));
+
+            var lblEditTags = new Label { Text = "Tags (comma-separated)", Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = Color.FromArgb(55, 65, 81), AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
+            _txtEditTags = new TextBox { Width = 540, Font = new Font("Segoe UI", 9F), PlaceholderText = "e.g. auth, sync, regression", Margin = new Padding(0, 0, 0, 2) };
+
+            _pnlEditHeaderArea.Controls.Add(lblEditTitle);
+            _pnlEditHeaderArea.Controls.Add(_txtEditTitle);
+            _pnlEditHeaderArea.Controls.Add(rowEditMeta);
+            _pnlEditHeaderArea.Controls.Add(lblEditTags);
+            _pnlEditHeaderArea.Controls.Add(_txtEditTags);
+            _cardHeader.Controls.Add(_pnlEditHeaderArea);
+
             _detailFlow.Controls.Add(_cardHeader);
 
             // ==================== Card 2: Description ====================
             _cardDescription = CreateCardContainer();
             _cardDescription.Controls.Add(CreateSectionHeader("📝  Description"));
 
-            _txtDetailDescription = new BubbleScrollTextBox
+            _pnlDescReadBox = CreateMarkdownHostPanel();
+            _mdDetailDescription = new MarkdownViewer
+            {
+                TargetScrollControl = _pnlDetailScroll,
+                Location = new Point(10, 8),
+                Width = 540,
+                Height = 140
+            };
+            _mdDetailDescription.SizeChanged += (s, e) =>
+            {
+                int targetH = _mdDetailDescription.Height + 18;
+                if (_pnlDescReadBox.Height != targetH)
+                {
+                    _pnlDescReadBox.Height = targetH;
+                }
+            };
+            _pnlDescReadBox.Resize += (s, e) =>
+            {
+                int innerMdW = Math.Max(180, _pnlDescReadBox.ClientSize.Width - 20);
+                if (_mdDetailDescription.Width != innerMdW)
+                {
+                    _mdDetailDescription.Width = innerMdW;
+                }
+            };
+            _pnlDescReadBox.Controls.Add(_mdDetailDescription);
+            _cardDescription.Controls.Add(_pnlDescReadBox);
+
+            // Description Inline Edit Area
+            _pnlDescEditArea = new Panel
+            {
+                Width = 560,
+                Height = 250,
+                Visible = false,
+                Margin = new Padding(0)
+            };
+
+            _pnlDescToolbar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Padding = new Padding(0, 0, 0, 6),
+                Margin = new Padding(0)
+            };
+
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("B", "Bold (**text**)", (s, e) => ApplyMarkdownWrap(_txtEditDescription, "**", "**", "bold")));
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("I", "Italic (*text*)", (s, e) => ApplyMarkdownWrap(_txtEditDescription, "*", "*", "italic")));
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("H2", "Heading (## )", (s, e) => ApplyMarkdownLinePrefix(_txtEditDescription, "## ")));
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("`Code`", "Inline code (`code`)", (s, e) => ApplyMarkdownWrap(_txtEditDescription, "`", "`", "code")));
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("Block", "Code block (```)", (s, e) => ApplyMarkdownCodeBlock(_txtEditDescription)));
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("• List", "Bullet list (- )", (s, e) => ApplyMarkdownLinePrefix(_txtEditDescription, "- ")));
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("☑ Task", "Task item (- [ ] )", (s, e) => ApplyMarkdownLinePrefix(_txtEditDescription, "- [ ] ")));
+            _pnlDescToolbar.Controls.Add(CreateToolbarPill("> Quote", "Blockquote (> )", (s, e) => ApplyMarkdownLinePrefix(_txtEditDescription, "> ")));
+
+            var pnlSep = new Panel { Width = 1, Height = 20, BackColor = Color.FromArgb(203, 213, 225), Margin = new Padding(4, 3, 8, 0) };
+            _pnlDescToolbar.Controls.Add(pnlSep);
+
+            _btnDescModeWrite = CreateToolbarPill("Write", "Markdown source editor", (s, e) => SetDescriptionEditMode(MarkdownEditMode.Write));
+            _btnDescModePreview = CreateToolbarPill("Preview", "Rendered Markdown preview", (s, e) => SetDescriptionEditMode(MarkdownEditMode.Preview));
+            _btnDescModeSplit = CreateToolbarPill("Split", "Side-by-side Write + Preview", (s, e) => SetDescriptionEditMode(MarkdownEditMode.Split));
+            _pnlDescToolbar.Controls.Add(_btnDescModeWrite);
+            _pnlDescToolbar.Controls.Add(_btnDescModePreview);
+            _pnlDescToolbar.Controls.Add(_btnDescModeSplit);
+
+            _pnlDescEditBody = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0)
+            };
+            _pnlDescEditBody.Resize += (s, e) => PositionDescEditPanes();
+
+            _txtEditDescription = new BubbleScrollTextBox
             {
                 TargetScrollControl = _pnlDetailScroll,
                 Multiline = true,
-                ReadOnly = true,
-                BackColor = Color.FromArgb(250, 251, 252),
-                BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Segoe UI", 9.5F),
-                Height = 140,
-                Width = 560,
+                AcceptsTab = true,
                 ScrollBars = ScrollBars.Vertical,
-                Margin = new Padding(0)
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+                Font = new Font("Consolas", 9.5F)
             };
-            _cardDescription.Controls.Add(_txtDetailDescription);
+            _txtEditDescription.TextChanged += (s, e) =>
+            {
+                if (_isEditingInline && _descEditMode != MarkdownEditMode.Write)
+                {
+                    _previewDebounceTimer.Stop();
+                    _previewDebounceTimer.Start();
+                }
+            };
+
+            _pnlDescPreviewBox = CreateMarkdownHostPanel();
+            _mdDescEditPreview = new MarkdownViewer
+            {
+                Dock = DockStyle.Fill,
+                TargetScrollControl = _pnlDetailScroll
+            };
+            _pnlDescPreviewBox.Controls.Add(_mdDescEditPreview);
+
+            _pnlDescEditBody.Controls.Add(_txtEditDescription);
+            _pnlDescEditBody.Controls.Add(_pnlDescPreviewBox);
+            _pnlDescEditArea.Controls.Add(_pnlDescEditBody);
+            _pnlDescEditArea.Controls.Add(_pnlDescToolbar);
+            _cardDescription.Controls.Add(_pnlDescEditArea);
+
             _detailFlow.Controls.Add(_cardDescription);
 
             // ==================== Card 3: Notes & Activity ====================
             _cardNotes = CreateCardContainer();
             _cardNotes.Controls.Add(CreateSectionHeader("📋  Work Notes & History"));
 
-            _txtDetailNotes = new BubbleScrollTextBox
+            _pnlNotesReadBox = CreateMarkdownHostPanel();
+            _mdDetailNotes = new MarkdownViewer
             {
                 TargetScrollControl = _pnlDetailScroll,
-                Multiline = true,
-                ReadOnly = true,
-                BackColor = Color.FromArgb(250, 251, 252),
-                BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Segoe UI", 9F),
-                Height = 90,
-                Width = 560,
-                ScrollBars = ScrollBars.Vertical,
-                Margin = new Padding(0, 0, 0, 10)
+                Location = new Point(10, 8),
+                Width = 540,
+                Height = 90
             };
-            _cardNotes.Controls.Add(_txtDetailNotes);
+            _mdDetailNotes.SizeChanged += (s, e) =>
+            {
+                int targetH = _mdDetailNotes.Height + 18;
+                if (_pnlNotesReadBox.Height != targetH)
+                {
+                    _pnlNotesReadBox.Height = targetH;
+                }
+            };
+            _pnlNotesReadBox.Resize += (s, e) =>
+            {
+                int innerMdW = Math.Max(180, _pnlNotesReadBox.ClientSize.Width - 20);
+                if (_mdDetailNotes.Width != innerMdW)
+                {
+                    _mdDetailNotes.Width = innerMdW;
+                }
+            };
+            _pnlNotesReadBox.Controls.Add(_mdDetailNotes);
+            _cardNotes.Controls.Add(_pnlNotesReadBox);
+
+            // Notes Inline Edit Area
+            _pnlNotesEditArea = new Panel
+            {
+                Width = 560,
+                Height = 165,
+                Visible = false,
+                Margin = new Padding(0)
+            };
+
+            var pnlNotesToolbar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Padding = new Padding(0, 0, 0, 6),
+                Margin = new Padding(0)
+            };
+            _btnNotesModeWrite = CreateToolbarPill("Write", "Edit notes text", (s, e) => SetNotesPreviewMode(false));
+            _btnNotesModePreview = CreateToolbarPill("Preview", "Preview notes as Markdown", (s, e) => SetNotesPreviewMode(true));
+            pnlNotesToolbar.Controls.Add(_btnNotesModeWrite);
+            pnlNotesToolbar.Controls.Add(_btnNotesModePreview);
+
+            _pnlNotesEditBody = new Panel { Dock = DockStyle.Fill };
+            _txtEditNotes = new BubbleScrollTextBox
+            {
+                Dock = DockStyle.Fill,
+                TargetScrollControl = _pnlDetailScroll,
+                Multiline = true,
+                AcceptsTab = true,
+                ScrollBars = ScrollBars.Vertical,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+                Font = new Font("Consolas", 9F)
+            };
+            _txtEditNotes.TextChanged += (s, e) =>
+            {
+                if (_isEditingInline && _notesPreviewActive)
+                {
+                    _previewDebounceTimer.Stop();
+                    _previewDebounceTimer.Start();
+                }
+            };
+
+            _pnlNotesPreviewBox = CreateMarkdownHostPanel();
+            _pnlNotesPreviewBox.Dock = DockStyle.Fill;
+            _pnlNotesPreviewBox.Visible = false;
+            _mdNotesEditPreview = new MarkdownViewer
+            {
+                Dock = DockStyle.Fill,
+                TargetScrollControl = _pnlDetailScroll
+            };
+            _pnlNotesPreviewBox.Controls.Add(_mdNotesEditPreview);
+
+            _pnlNotesEditBody.Controls.Add(_txtEditNotes);
+            _pnlNotesEditBody.Controls.Add(_pnlNotesPreviewBox);
+            _pnlNotesEditArea.Controls.Add(_pnlNotesEditBody);
+            _pnlNotesEditArea.Controls.Add(pnlNotesToolbar);
+            _cardNotes.Controls.Add(_pnlNotesEditArea);
 
             // Quick Note Adding Row
-            var rowAddNote = new FlowLayoutPanel
+            _rowAddNote = new FlowLayoutPanel
             {
                 AutoSize = true,
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
-                Margin = new Padding(0)
+                Margin = new Padding(0, 10, 0, 0)
             };
 
             _txtNewNote = new BubbleScrollTextBox
@@ -567,9 +1061,9 @@ namespace KerkenezTicket.UI.Tabs
             _btnAddNote.FlatAppearance.BorderSize = 0;
             _btnAddNote.Click += (s, e) => OnAddNoteClicked();
 
-            rowAddNote.Controls.Add(_txtNewNote);
-            rowAddNote.Controls.Add(_btnAddNote);
-            _cardNotes.Controls.Add(rowAddNote);
+            _rowAddNote.Controls.Add(_txtNewNote);
+            _rowAddNote.Controls.Add(_btnAddNote);
+            _cardNotes.Controls.Add(_rowAddNote);
 
             _detailFlow.Controls.Add(_cardNotes);
 
@@ -624,6 +1118,9 @@ namespace KerkenezTicket.UI.Tabs
             _detailFlow.Controls.Add(_cardAttachments);
 
             _pnlDetailScroll.Controls.Add(_detailFlow);
+            _pnlDetailContainer.Controls.Add(_pnlDetailScroll);
+            _pnlDetailContainer.Controls.Add(_pnlDetailTopBar);
+            _pnlDetailScroll.BringToFront();
 
             // Responsive Width Adjustment
             _pnlDetailScroll.Resize += (s, e) => UpdateDetailLayout();
@@ -631,47 +1128,117 @@ namespace KerkenezTicket.UI.Tabs
 
         private void UpdateDetailLayout()
         {
-            if (_pnlDetailScroll == null || _cardHeader == null) return;
+            if (_isUpdatingDetailLayout || _pnlDetailScroll == null || _cardHeader == null) return;
 
-            int scrollW = _pnlDetailScroll.ClientSize.Width > 0 ? _pnlDetailScroll.ClientSize.Width : _pnlDetailScroll.Width;
-            if (_split?.Panel2 != null && _split.Panel2.ClientSize.Width > 0)
+            int scrollW = _pnlDetailScroll.ClientSize.Width;
+            if (scrollW <= 0)
             {
-                int p2W = _split.Panel2.ClientSize.Width;
-                if (p2W > scrollW) scrollW = p2W;
+                scrollW = _isDetailExpanded
+                    ? _pnlDetailContainer.Width
+                    : (_split?.Panel2 != null && _split.Panel2.ClientSize.Width > 0 ? _split.Panel2.ClientSize.Width : _pnlDetailContainer.Width);
             }
-            int cardW = Math.Max(320, scrollW - 36);
-            int innerW = Math.Max(240, cardW - 32);
+            if (scrollW < 140) return;
 
-            _cardHeader.Width = cardW;
-            _cardDescription.Width = cardW;
-            _cardNotes.Width = cardW;
-            _cardAttachments.Width = cardW;
-
-            _cardHeader.MinimumSize = new Size(cardW, 0);
-            _cardDescription.MinimumSize = new Size(cardW, 0);
-            _cardNotes.MinimumSize = new Size(cardW, 0);
-            _cardAttachments.MinimumSize = new Size(cardW, 0);
-
-            _lblDetailTitle.MaximumSize = new Size(innerW, 0);
-            _txtDetailDescription.Width = innerW;
-            _txtDetailNotes.Width = innerW;
-            _pnlDetailAttachmentsList.Width = innerW;
-            _pnlDetailAttachmentsList.MinimumSize = new Size(innerW, 0);
-            _txtNewNote.Width = Math.Max(150, cardW - 132);
-            if (_txtNewNote.PreferredHeight > 0)
+            _isUpdatingDetailLayout = true;
+            _detailFlow.SuspendLayout();
+            bool resumed = false;
+            try
             {
-                _btnAddNote.Height = _txtNewNote.PreferredHeight;
+                int cardW = Math.Max(160, scrollW - 36);
+                int innerW = Math.Max(120, cardW - 32);
+
+                _cardHeader.Width = cardW;
+                _cardDescription.Width = cardW;
+                _cardNotes.Width = cardW;
+                _cardAttachments.Width = cardW;
+
+                _cardHeader.MinimumSize = new Size(cardW, 0);
+                _cardDescription.MinimumSize = new Size(cardW, 0);
+                _cardNotes.MinimumSize = new Size(cardW, 0);
+                _cardAttachments.MinimumSize = new Size(cardW, 0);
+
+                _cardHeader.MaximumSize = new Size(cardW, 10000);
+                _cardDescription.MaximumSize = new Size(cardW, 10000);
+                _cardNotes.MaximumSize = new Size(cardW, 10000);
+                _cardAttachments.MaximumSize = new Size(cardW, 10000);
+
+                _rowBadges.MaximumSize = new Size(innerW, 10000);
+                _pnlActionButtons.MaximumSize = new Size(innerW, 10000);
+                _lblDetailTitle.MaximumSize = new Size(innerW, 0);
+                _lblMetaDates.MaximumSize = new Size(innerW, 0);
+                _lblMetaTags.MaximumSize = new Size(innerW, 0);
+
+                _pnlDescReadBox.Width = innerW;
+                _mdDetailDescription.Width = Math.Max(100, innerW - 20);
+                _pnlNotesReadBox.Width = innerW;
+                _mdDetailNotes.Width = Math.Max(100, innerW - 20);
+
+                if (_pnlEditHeaderArea != null)
+                {
+                    _pnlEditHeaderArea.Width = innerW;
+                    _pnlEditHeaderArea.MaximumSize = new Size(innerW, 10000);
+                    _txtEditTitle.Width = innerW;
+                    _txtEditTags.Width = innerW;
+                    foreach (Control child in _pnlEditHeaderArea.Controls)
+                    {
+                        if (child is FlowLayoutPanel flp)
+                        {
+                            flp.MaximumSize = new Size(innerW, 10000);
+                        }
+                    }
+                }
+
+                if (_pnlDescEditArea != null)
+                {
+                    _pnlDescEditArea.Width = innerW;
+                    _pnlDescToolbar.MaximumSize = new Size(innerW, 10000);
+                }
+                if (_pnlNotesEditArea != null)
+                {
+                    _pnlNotesEditArea.Width = innerW;
+                }
+
+                if (_isEditingInline)
+                {
+                    UpdateEditModeLayouts();
+                }
+
+                _pnlDetailAttachmentsList.Width = innerW;
+                _pnlDetailAttachmentsList.MinimumSize = new Size(innerW, 0);
+                _txtNewNote.Width = Math.Max(120, cardW - 132);
+                if (_txtNewNote.PreferredHeight > 0)
+                {
+                    _btnAddNote.Height = _txtNewNote.PreferredHeight;
+                }
+
+                if (_rowAttHeader != null)
+                {
+                    _rowAttHeader.Width = innerW;
+                }
+
+                foreach (Control c in _pnlDetailAttachmentsList.Controls)
+                {
+                    c.Width = innerW;
+                    c.MinimumSize = new Size(innerW, c.Height);
+                }
+
+                if (!_isAnimatingExpand)
+                {
+                    AdjustMarkdownHeights();
+                }
+
+                _detailFlow.ResumeLayout(true);
+                resumed = true;
+                _detailFlow.PerformLayout();
+                _pnlDetailScroll.PerformLayout();
             }
-
-            if (_rowAttHeader != null)
+            finally
             {
-                _rowAttHeader.Width = innerW;
-            }
-
-            foreach (Control c in _pnlDetailAttachmentsList.Controls)
-            {
-                c.Width = innerW;
-                c.MinimumSize = new Size(innerW, c.Height);
+                if (!resumed)
+                {
+                    _detailFlow.ResumeLayout(true);
+                }
+                _isUpdatingDetailLayout = false;
             }
         }
 
@@ -1611,12 +2178,51 @@ namespace KerkenezTicket.UI.Tabs
         {
             if (this.IsDisposed || _lvTickets.IsDisposed) return;
 
+            if (_suppressSelectionPrompt)
+            {
+                _suppressSelectionPrompt = false;
+                return;
+            }
+
             int count = _lvTickets.SelectedItems.Count;
+
+            if (_isEditingInline)
+            {
+                if (count == 1 && _currentTicket != null &&
+                    string.Equals((_lvTickets.SelectedItems[0].Tag as TicketItem)?.Id, _currentTicket.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                if (!CancelInlineEdit())
+                {
+                    if (_currentTicket != null)
+                    {
+                        _suppressSelectionPrompt = true;
+                        _lvTickets.BeginUpdate();
+                        _lvTickets.SelectedIndices.Clear();
+                        foreach (ListViewItem item in _lvTickets.Items)
+                        {
+                            if (item.Tag is TicketItem t && string.Equals(t.Id, _currentTicket.Id, StringComparison.OrdinalIgnoreCase))
+                            {
+                                item.Selected = true;
+                                item.EnsureVisible();
+                                break;
+                            }
+                        }
+                        _lvTickets.EndUpdate();
+                        _selectionDebounceTimer.Stop();
+                    }
+                    return;
+                }
+            }
+
             if (count > 1)
             {
-                if (!_pnlBatchScroll.Visible)
+                CollapseImmediatelyIfNeeded();
+                if (!_pnlBatchScroll.Visible || _pnlDetailContainer.Visible)
                 {
-                    _pnlDetailScroll.Visible = false;
+                    _pnlDetailContainer.Visible = false;
                     _pnlBatchScroll.Visible = true;
                     _pnlBatchScroll.BringToFront();
                 }
@@ -1624,11 +2230,12 @@ namespace KerkenezTicket.UI.Tabs
             }
             else if (count == 1)
             {
-                if (!_pnlDetailScroll.Visible)
+                if (!_pnlDetailContainer.Visible || _pnlBatchScroll.Visible)
                 {
                     _pnlBatchScroll.Visible = false;
-                    _pnlDetailScroll.Visible = true;
-                    _pnlDetailScroll.BringToFront();
+                    _pnlDetailContainer.Visible = true;
+                    SyncDetailContainerBounds();
+                    _pnlDetailContainer.BringToFront();
                 }
                 var ticket = _lvTickets.SelectedItems[0].Tag as TicketItem;
                 ShowDetail(ticket);
@@ -1641,11 +2248,13 @@ namespace KerkenezTicket.UI.Tabs
             }
             else
             {
-                if (!_pnlDetailScroll.Visible)
+                CollapseImmediatelyIfNeeded();
+                if (!_pnlDetailContainer.Visible || _pnlBatchScroll.Visible)
                 {
                     _pnlBatchScroll.Visible = false;
-                    _pnlDetailScroll.Visible = true;
-                    _pnlDetailScroll.BringToFront();
+                    _pnlDetailContainer.Visible = true;
+                    SyncDetailContainerBounds();
+                    _pnlDetailContainer.BringToFront();
                 }
                 ShowDetail(null);
             }
@@ -1668,6 +2277,18 @@ namespace KerkenezTicket.UI.Tabs
         private void ShowDetail(TicketItem? ticket)
         {
             _currentTicket = ticket;
+            _isEditingInline = false;
+            _editingBaselineTicket = null;
+            _previewDebounceTimer.Stop();
+
+            _pnlEditHeaderArea.Visible = false;
+            _pnlDescEditArea.Visible = false;
+            _pnlNotesEditArea.Visible = false;
+
+            _lblDetailTitle.Visible = true;
+            _pnlDescReadBox.Visible = true;
+            _pnlNotesReadBox.Visible = true;
+
             if (ticket == null)
             {
                 _lblDetailId.Text = "No Ticket";
@@ -1677,14 +2298,24 @@ namespace KerkenezTicket.UI.Tabs
                 _lblAppBadge.Visible = false;
                 _lblTypeBadge.Visible = false;
                 _pnlActionButtons.Visible = false;
+                _lblMetaDates.Visible = false;
+                _lblMetaTags.Visible = false;
                 _lblMetaDates.Text = "";
                 _lblMetaTags.Text = "";
-                _txtDetailDescription.Text = "";
-                _txtDetailNotes.Text = "";
+                _rowAddNote.Visible = false;
+                _mdDetailDescription.SetMarkdown(null, "");
+                _mdDetailNotes.SetMarkdown(null, "");
                 _cardAttachments.Visible = false;
+                _btnToggleExpand.Enabled = false;
+                UpdateTopBarState();
+                AdjustMarkdownHeights();
                 return;
             }
 
+            _btnToggleExpand.Enabled = true;
+            _lblMetaDates.Visible = true;
+            _lblMetaTags.Visible = true;
+            _rowAddNote.Visible = true;
             _cardAttachments.Visible = true;
             _lblDetailId.Text = ticket.FormattedId;
             _lblDetailTitle.Text = ticket.Title;
@@ -1732,11 +2363,13 @@ namespace KerkenezTicket.UI.Tabs
 
             _lblMetaTags.Text = ticket.Tags != null && ticket.Tags.Count > 0 ? $"Tags: {string.Join(", ", ticket.Tags)}" : "Tags: (none)";
 
-            _txtDetailDescription.Text = string.IsNullOrWhiteSpace(ticket.Description) ? "(No detailed description provided)" : ticket.Description;
-            _txtDetailNotes.Text = string.IsNullOrWhiteSpace(ticket.Notes) ? "(No work notes logged)" : ticket.Notes;
+            _mdDetailDescription.SetMarkdown(ticket.Description, "(No detailed description provided)");
+            _mdDetailNotes.SetMarkdown(ticket.Notes, "(No work notes logged)");
             _txtNewNote.Text = "";
 
+            UpdateTopBarState();
             RenderDetailAttachments();
+            AdjustMarkdownHeights();
         }
 
         private void RenderDetailAttachments()
@@ -2075,16 +2708,768 @@ namespace KerkenezTicket.UI.Tabs
         private void OnEditClicked()
         {
             if (_currentTicket == null) return;
-
-            using var dlg = new TicketEditDialog(_currentTicket, _configService, _dbService);
-            if (dlg.ShowDialog(this) == DialogResult.OK)
+            if (_isEditingInline)
             {
-                _dbService.UpdateTicket(dlg.UpdatedTicket);
-                _currentTicket = dlg.UpdatedTicket;
-                LogService.Success("Tickets", $"Updated ticket {_currentTicket.FormattedId}: \"{_currentTicket.Title}\"");
-                ApplyFilters();
-                SelectTicketById(_currentTicket.Id);
+                _txtEditTitle.Focus();
+                return;
             }
+
+            EnterInlineEditMode();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Alt | Keys.E))
+            {
+                if (_currentTicket != null && _lvTickets.SelectedItems.Count <= 1)
+                {
+                    ToggleDetailExpand();
+                    return true;
+                }
+            }
+            else if (keyData == (Keys.Control | Keys.S))
+            {
+                if (_isEditingInline)
+                {
+                    SaveInlineEdit();
+                    return true;
+                }
+            }
+            else if (keyData == Keys.Escape)
+            {
+                if (_isEditingInline)
+                {
+                    CancelInlineEdit();
+                    return true;
+                }
+                if (_isDetailExpanded)
+                {
+                    StartExpandAnimation(false);
+                    return true;
+                }
+            }
+
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private Rectangle GetCollapsedDetailBounds()
+        {
+            if (_split == null) return Rectangle.Empty;
+            return new Rectangle(
+                _split.Left + _split.Panel2.Left,
+                _split.Top + _split.Panel2.Top,
+                Math.Max(0, _split.Panel2.Width),
+                Math.Max(0, _split.Panel2.Height));
+        }
+
+        private void SyncDetailContainerBounds()
+        {
+            if (_pnlDetailContainer == null || _split == null || _isAnimatingExpand) return;
+            Rectangle target = _isDetailExpanded ? _split.Bounds : GetCollapsedDetailBounds();
+            if (target.Width > 0 && target.Height > 0 && _pnlDetailContainer.Bounds != target)
+            {
+                _pnlDetailContainer.Bounds = target;
+            }
+        }
+
+        private void EnableHighResTimer()
+        {
+            if (_highResTimerActive) return;
+            try
+            {
+                timeBeginPeriod(1);
+                _highResTimerActive = true;
+            }
+            catch { }
+        }
+
+        private void DisableHighResTimer()
+        {
+            if (!_highResTimerActive) return;
+            try
+            {
+                timeEndPeriod(1);
+            }
+            catch { }
+            finally
+            {
+                _highResTimerActive = false;
+            }
+        }
+
+        private void ToggleDetailExpand()
+        {
+            if (_currentTicket == null && !_isDetailExpanded) return;
+            bool nextExpand = _isAnimatingExpand ? !_animTargetExpanded : !_isDetailExpanded;
+            StartExpandAnimation(nextExpand);
+        }
+
+        private void StartExpandAnimation(bool expand)
+        {
+            if (_split == null || _split.Width <= 200 || _pnlDetailContainer == null || !_pnlDetailContainer.Visible)
+            {
+                return;
+            }
+
+            if (_isAnimatingExpand)
+            {
+                if (expand == _animTargetExpanded) return;
+                FinishExpandAnimationImmediate();
+            }
+
+            if (expand == _isDetailExpanded) return;
+
+            Rectangle splitBounds = _split.Bounds;
+            Rectangle collapsedBounds = GetCollapsedDetailBounds();
+            int panel2Left = _split.Panel2.Left;
+
+            if (splitBounds.Width <= 0 || splitBounds.Height <= 0 || panel2Left <= 4 || !this.IsHandleCreated)
+            {
+                ApplyDetailExpandStateImmediate(expand);
+                return;
+            }
+
+            _animOverlay.Bounds = splitBounds;
+            Rectangle toggleRelRect = GetToggleButtonRelativeBounds(out int minClipY);
+            _animOverlay.SetToggleButtonOverlay(toggleRelRect, _btnToggleExpand.Font, minClipY);
+
+            if (expand)
+            {
+                using Bitmap? bmpUnderlay = DetailSlideOverlay.CaptureControl(_split);
+                using Bitmap? bmpStart = DetailSlideOverlay.CaptureControl(_pnlDetailContainer);
+                if (bmpUnderlay == null || bmpStart == null)
+                {
+                    ApplyDetailExpandStateImmediate(true);
+                    return;
+                }
+
+                _animOverlay.ShowStaticFrame(bmpUnderlay, bmpStart, panel2Left);
+                _animOverlay.Visible = true;
+                _animOverlay.BringToFront();
+                _animOverlay.Update();
+
+                _isDetailExpanded = true;
+                _pnlDetailContainer.Bounds = splitBounds;
+                UpdateTopBarState();
+                UpdateDetailLayout();
+                AdjustMarkdownHeights();
+
+                using Bitmap? bmpEnd = DetailSlideOverlay.CaptureControl(_pnlDetailContainer);
+                if (bmpEnd == null)
+                {
+                    FinishExpandAnimationImmediate();
+                    return;
+                }
+
+                _animTargetExpanded = true;
+                _isAnimatingExpand = true;
+                _animOverlay.StartTransition(bmpUnderlay, bmpStart, bmpEnd, panel2Left, 0, expanding: true);
+            }
+            else
+            {
+                using Bitmap? bmpStart = DetailSlideOverlay.CaptureControl(_pnlDetailContainer);
+                using Bitmap? bmpUnderlay = DetailSlideOverlay.CaptureControl(_split);
+                if (bmpStart == null || bmpUnderlay == null)
+                {
+                    ApplyDetailExpandStateImmediate(false);
+                    return;
+                }
+
+                _animOverlay.ShowStaticFrame(bmpUnderlay, bmpStart, 0);
+                _animOverlay.Visible = true;
+                _animOverlay.BringToFront();
+                _animOverlay.Update();
+
+                _isDetailExpanded = false;
+                _pnlDetailContainer.Bounds = collapsedBounds;
+                UpdateTopBarState();
+                UpdateDetailLayout();
+                AdjustMarkdownHeights();
+
+                using Bitmap? bmpEnd = DetailSlideOverlay.CaptureControl(_pnlDetailContainer);
+                if (bmpEnd == null)
+                {
+                    FinishExpandAnimationImmediate();
+                    return;
+                }
+
+                _animTargetExpanded = false;
+                _isAnimatingExpand = true;
+                _animOverlay.StartTransition(bmpUnderlay, bmpStart, bmpEnd, 0, panel2Left, expanding: false);
+            }
+
+            _expandStopwatch.Restart();
+            EnableHighResTimer();
+            _expandAnimTimer.Start();
+        }
+
+        private void OnExpandAnimTick(object? sender, EventArgs e)
+        {
+            double t = Math.Clamp(_expandStopwatch.Elapsed.TotalMilliseconds / ExpandAnimDurationMs, 0.0, 1.0);
+            _animOverlay.SetProgress(t);
+            if (t >= 1.0)
+            {
+                FinishExpandAnimationImmediate();
+            }
+        }
+
+        private void FinishExpandAnimationImmediate()
+        {
+            _expandAnimTimer.Stop();
+            DisableHighResTimer();
+            _isAnimatingExpand = false;
+
+            if (_animOverlay != null)
+            {
+                _animOverlay.Visible = false;
+                _animOverlay.ClearSurfaces();
+            }
+
+            SyncDetailContainerBounds();
+            if (_pnlDetailContainer.Visible)
+            {
+                _pnlDetailContainer.BringToFront();
+            }
+            _pnlDetailContainer.Invalidate(true);
+        }
+
+        private void ApplyDetailExpandStateImmediate(bool expand)
+        {
+            _expandAnimTimer.Stop();
+            DisableHighResTimer();
+            _isAnimatingExpand = false;
+            _isDetailExpanded = expand;
+            if (_animOverlay != null)
+            {
+                _animOverlay.Visible = false;
+                _animOverlay.ClearSurfaces();
+            }
+            SyncDetailContainerBounds();
+            UpdateTopBarState();
+            UpdateDetailLayout();
+            AdjustMarkdownHeights();
+            if (_pnlDetailContainer.Visible)
+            {
+                _pnlDetailContainer.BringToFront();
+            }
+            _pnlDetailContainer.Invalidate(true);
+        }
+
+        private void CollapseImmediatelyIfNeeded()
+        {
+            if (_isAnimatingExpand)
+            {
+                FinishExpandAnimationImmediate();
+            }
+            if (!_isDetailExpanded)
+            {
+                SyncDetailContainerBounds();
+                return;
+            }
+
+            ApplyDetailExpandStateImmediate(false);
+        }
+
+        private void SyncTogglePillSize()
+        {
+            if (_btnToggleExpand == null || _lblDetailId == null) return;
+            int badgeH = _lblDetailId.Height > 0 ? _lblDetailId.Height : _lblDetailId.PreferredHeight;
+            if (badgeH > 0)
+            {
+                _btnToggleExpand.SyncToPillHeight(badgeH);
+            }
+            else
+            {
+                _btnToggleExpand.UpdateButtonSize();
+            }
+        }
+
+        private void LayoutDetailTopBar()
+        {
+            if (_pnlDetailTopBar == null || _btnToggleExpand == null) return;
+
+            SyncTogglePillSize();
+
+            float scale = (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f;
+            int minEditBtnH = (int)Math.Round(28 * scale);
+            int saveH = _btnInlineSave != null ? Math.Max(minEditBtnH, _btnInlineSave.PreferredSize.Height) : minEditBtnH;
+            int cancelH = _btnInlineCancel != null ? Math.Max(minEditBtnH, _btnInlineCancel.PreferredSize.Height) : minEditBtnH;
+            int maxBtnH = Math.Max(saveH, cancelH);
+
+            if (_btnInlineSave != null && _btnInlineSave.Height != maxBtnH) _btnInlineSave.Height = maxBtnH;
+            if (_btnInlineCancel != null && _btnInlineCancel.Height != maxBtnH) _btnInlineCancel.Height = maxBtnH;
+
+            int padX = (int)Math.Round(16 * scale);
+            int padY = (int)Math.Round(7 * scale);
+            _pnlDetailTopBar.Padding = new Padding(padX, padY, padX, padY + 1);
+            int targetTopH = maxBtnH + padY * 2 + 2;
+            if (_pnlDetailTopBar.Height != targetTopH)
+            {
+                _pnlDetailTopBar.Height = targetTopH;
+            }
+
+            if (_lblExpandedHint != null)
+            {
+                int hintMarginTop = Math.Max(0, (maxBtnH - _lblExpandedHint.Height) / 2);
+                _lblExpandedHint.Margin = new Padding(0, hintMarginTop, (int)Math.Round(8 * scale), 0);
+            }
+        }
+
+        private Rectangle GetToggleButtonRelativeBounds(out int minVisibleY)
+        {
+            minVisibleY = (_pnlDetailTopBar != null && _pnlDetailTopBar.Visible) ? _pnlDetailTopBar.Height : 0;
+            if (_btnToggleExpand == null || _pnlDetailContainer == null || !_btnToggleExpand.Visible)
+                return Rectangle.Empty;
+
+            int x = 0;
+            int y = 0;
+            Control? cur = _btnToggleExpand;
+            while (cur != null && cur != _pnlDetailContainer)
+            {
+                x += cur.Left;
+                y += cur.Top;
+                cur = cur.Parent;
+            }
+
+            if (y + _btnToggleExpand.Height <= minVisibleY || y >= _pnlDetailContainer.Height)
+            {
+                return Rectangle.Empty;
+            }
+
+            return new Rectangle(x, y, _btnToggleExpand.Width, _btnToggleExpand.Height);
+        }
+
+        private void UpdateTopBarState()
+        {
+            if (_btnToggleExpand == null) return;
+
+            SyncTogglePillSize();
+            _btnToggleExpand.ExpandProgress = _isDetailExpanded ? 1.0 : 0.0;
+            _detailTopToolTip.SetToolTip(
+                _btnToggleExpand,
+                _isDetailExpanded ? "Collapse ticket panel (Esc)" : "Expand ticket panel (Alt+E)");
+
+            _pnlDetailTopBar.Visible = _isEditingInline;
+            _btnInlineSave.Visible = _isEditingInline;
+            _btnInlineCancel.Visible = _isEditingInline;
+            _lblExpandedHint.Text = _currentTicket != null
+                ? $"✏️ Editing {_currentTicket.FormattedId} • Ctrl+S to save"
+                : "✏️ Editing ticket • Ctrl+S to save";
+            _lblExpandedHint.Visible = _isEditingInline;
+
+            if (_isEditingInline)
+            {
+                LayoutDetailTopBar();
+            }
+
+            _pnlDetailTopBar.Invalidate();
+            _pnlDetailScroll.Invalidate();
+            _pnlDetailContainer.Invalidate();
+        }
+
+        private void AdjustMarkdownHeights()
+        {
+            if (_mdDetailDescription == null || _mdDetailNotes == null) return;
+
+            if (_isDetailExpanded)
+            {
+                _mdDetailDescription.ApplyAutoHeight(180, 4000);
+                _mdDetailNotes.ApplyAutoHeight(100, 2000);
+            }
+            else
+            {
+                _mdDetailDescription.ApplyAutoHeight(120, 300);
+                _mdDetailNotes.ApplyAutoHeight(80, 220);
+            }
+        }
+
+        private void EnterInlineEditMode()
+        {
+            if (_currentTicket == null) return;
+
+            // Refresh from DB so external MCP/CLI updates are preserved
+            var fresh = _dbService.GetTicketById(_currentTicket.Id);
+            if (fresh != null)
+            {
+                _currentTicket = fresh;
+            }
+
+            _editingBaselineTicket = _currentTicket.Clone();
+            _isEditingInline = true;
+
+            // Populate edit controls
+            _txtEditTitle.Text = _currentTicket.Title;
+            _txtEditTags.Text = _currentTicket.TagsSummary;
+            _txtEditDescription.Text = NormalizeLineEndingsForTextBox(_currentTicket.Description);
+            _txtEditNotes.Text = NormalizeLineEndingsForTextBox(_currentTicket.Notes);
+
+            _cboEditApp.Items.Clear();
+            var dbApps = _dbService.GetAllAppNames();
+            var allApps = dbApps.Union(_configService.Settings.KnownApps, StringComparer.OrdinalIgnoreCase)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            foreach (var app in allApps) _cboEditApp.Items.Add(app);
+            if (!string.IsNullOrWhiteSpace(_currentTicket.App) && !_cboEditApp.Items.Contains(_currentTicket.App))
+            {
+                _cboEditApp.Items.Add(_currentTicket.App);
+            }
+            _cboEditApp.SelectedItem = _currentTicket.App;
+            if (_cboEditApp.SelectedIndex < 0 && _cboEditApp.Items.Count > 0) _cboEditApp.SelectedIndex = 0;
+
+            _cboEditType.Items.Clear();
+            foreach (var t in _configService.Settings.KnownTypes) _cboEditType.Items.Add(t);
+            if (!string.IsNullOrWhiteSpace(_currentTicket.TicketType) && !_cboEditType.Items.Contains(_currentTicket.TicketType))
+            {
+                _cboEditType.Items.Add(_currentTicket.TicketType);
+            }
+            _cboEditType.SelectedItem = _currentTicket.TicketType;
+            if (_cboEditType.SelectedIndex < 0 && _cboEditType.Items.Count > 0) _cboEditType.SelectedIndex = 0;
+
+            _cboEditPriority.Items.Clear();
+            _cboEditPriority.Items.AddRange(new object[] { "Low", "Medium", "High", "Urgent" });
+            _cboEditPriority.SelectedItem = _currentTicket.Priority.ToDisplayName();
+
+            _cboEditStatus.Items.Clear();
+            _cboEditStatus.Items.AddRange(new object[] { "Backlog", "To Do", "Doing", "Done", "Killed" });
+            _cboEditStatus.SelectedItem = _currentTicket.Status.ToDisplayName();
+
+            // Toggle read vs edit panels (keep KT-ID badge visible)
+            _lblStatusBadge.Visible = false;
+            _lblPriorityBadge.Visible = false;
+            _lblAppBadge.Visible = false;
+            _lblTypeBadge.Visible = false;
+            _lblDetailTitle.Visible = false;
+            _pnlActionButtons.Visible = false;
+            _lblMetaDates.Visible = false;
+            _lblMetaTags.Visible = false;
+            _pnlEditHeaderArea.Visible = true;
+
+            _pnlDescReadBox.Visible = false;
+            _pnlDescEditArea.Visible = true;
+
+            _pnlNotesReadBox.Visible = false;
+            _rowAddNote.Visible = false;
+            _pnlNotesEditArea.Visible = true;
+
+            int availW = _pnlDetailScroll.ClientSize.Width > 0 ? _pnlDetailScroll.ClientSize.Width : _pnlDetailContainer.Width;
+            _descEditMode = (_isDetailExpanded && availW >= 660) ? MarkdownEditMode.Split : MarkdownEditMode.Write;
+            _notesPreviewActive = false;
+
+            UpdateTopBarState();
+            UpdateDetailLayout();
+            SetDescriptionEditMode(_descEditMode);
+            SetNotesPreviewMode(false);
+            _txtEditTitle.Focus();
+        }
+
+        private bool HasUnsavedInlineChanges()
+        {
+            if (!_isEditingInline || _editingBaselineTicket == null) return false;
+
+            string curTags = string.Join(", ", _txtEditTags.Text
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.Trim())
+                .Where(t => !string.IsNullOrEmpty(t)));
+            string baseTags = string.Join(", ", _editingBaselineTicket.Tags ?? new List<string>());
+
+            return !string.Equals(_txtEditTitle.Text.Trim(), _editingBaselineTicket.Title ?? "", StringComparison.Ordinal) ||
+                   !string.Equals(_cboEditApp.SelectedItem?.ToString() ?? "general", _editingBaselineTicket.App ?? "general", StringComparison.OrdinalIgnoreCase) ||
+                   !string.Equals(_cboEditType.SelectedItem?.ToString() ?? "Bug", _editingBaselineTicket.TicketType ?? "Bug", StringComparison.OrdinalIgnoreCase) ||
+                   TicketPriorityExtensions.ParsePriority(_cboEditPriority.SelectedItem?.ToString()) != _editingBaselineTicket.Priority ||
+                   TicketStatusExtensions.ParseStatus(_cboEditStatus.SelectedItem?.ToString()) != _editingBaselineTicket.Status ||
+                   !string.Equals(curTags, baseTags, StringComparison.Ordinal) ||
+                   !string.Equals(NormalizeLineEndingsForCompare(_txtEditDescription.Text), NormalizeLineEndingsForCompare(_editingBaselineTicket.Description), StringComparison.Ordinal) ||
+                   !string.Equals(NormalizeLineEndingsForCompare(_txtEditNotes.Text), NormalizeLineEndingsForCompare(_editingBaselineTicket.Notes), StringComparison.Ordinal);
+        }
+
+        private static string NormalizeLineEndingsForTextBox(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", Environment.NewLine);
+        }
+
+        private static string NormalizeLineEndingsForCompare(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            return text.Replace("\r\n", "\n").Replace("\r", "\n").Trim();
+        }
+
+        private bool CancelInlineEdit(bool force = false)
+        {
+            if (!_isEditingInline) return true;
+
+            if (!force && HasUnsavedInlineChanges())
+            {
+                var confirm = MessageBox.Show(
+                    this,
+                    "Discard unsaved changes to this ticket?",
+                    "Discard Changes",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (confirm != DialogResult.Yes) return false;
+            }
+
+            _previewDebounceTimer.Stop();
+            _isEditingInline = false;
+            _editingBaselineTicket = null;
+            ShowDetail(_currentTicket);
+            return true;
+        }
+
+        private void SaveInlineEdit()
+        {
+            if (!_isEditingInline || _currentTicket == null) return;
+
+            if (string.IsNullOrWhiteSpace(_txtEditTitle.Text))
+            {
+                MessageBox.Show(this, "Title cannot be empty.", "Validation Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _txtEditTitle.Focus();
+                return;
+            }
+
+            string editApp = _cboEditApp.SelectedItem?.ToString() ?? "general";
+            if (string.IsNullOrWhiteSpace(editApp)) editApp = "general";
+            editApp = editApp.Trim().ToLowerInvariant();
+
+            _currentTicket.Title = _txtEditTitle.Text.Trim();
+            _currentTicket.App = editApp;
+            _currentTicket.TicketType = _cboEditType.SelectedItem?.ToString() ?? "Bug";
+            _currentTicket.Priority = TicketPriorityExtensions.ParsePriority(_cboEditPriority.SelectedItem?.ToString());
+            _currentTicket.Status = TicketStatusExtensions.ParseStatus(_cboEditStatus.SelectedItem?.ToString());
+            _currentTicket.Description = _txtEditDescription.Text.Trim();
+            _currentTicket.Notes = _txtEditNotes.Text.Trim();
+            _currentTicket.Tags = _txtEditTags.Text
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.Trim())
+                .Where(t => !string.IsNullOrEmpty(t))
+                .ToList();
+
+            _dbService.EnsureAppCategoryExists(editApp);
+            _configService.SyncKnownApps(new[] { editApp });
+            _dbService.UpdateTicket(_currentTicket);
+
+            _previewDebounceTimer.Stop();
+            _isEditingInline = false;
+            _editingBaselineTicket = null;
+
+            LogService.Success("Tickets", $"Updated ticket {_currentTicket.FormattedId}: \"{_currentTicket.Title}\"");
+            string savedId = _currentTicket.Id;
+            ApplyFilters(new[] { savedId });
+        }
+
+        private void SetDescriptionEditMode(MarkdownEditMode mode)
+        {
+            _descEditMode = mode;
+            UpdateToolbarPillActive(_btnDescModeWrite, mode == MarkdownEditMode.Write);
+            UpdateToolbarPillActive(_btnDescModePreview, mode == MarkdownEditMode.Preview);
+            UpdateToolbarPillActive(_btnDescModeSplit, mode == MarkdownEditMode.Split);
+
+            if (mode != MarkdownEditMode.Write)
+            {
+                _mdDescEditPreview.SetMarkdown(_txtEditDescription.Text, "(No detailed description provided)");
+            }
+
+            PositionDescEditPanes();
+        }
+
+        private void SetNotesPreviewMode(bool preview)
+        {
+            _notesPreviewActive = preview;
+            UpdateToolbarPillActive(_btnNotesModeWrite, !preview);
+            UpdateToolbarPillActive(_btnNotesModePreview, preview);
+
+            _txtEditNotes.Visible = !preview;
+            _pnlNotesPreviewBox.Visible = preview;
+            if (preview)
+            {
+                _mdNotesEditPreview.SetMarkdown(_txtEditNotes.Text, "(No work notes logged)");
+            }
+        }
+
+        private void RefreshEditMarkdownPreviews()
+        {
+            if (!_isEditingInline) return;
+            if (_descEditMode != MarkdownEditMode.Write)
+            {
+                _mdDescEditPreview.SetMarkdown(_txtEditDescription.Text, "(No detailed description provided)");
+            }
+            if (_notesPreviewActive)
+            {
+                _mdNotesEditPreview.SetMarkdown(_txtEditNotes.Text, "(No work notes logged)");
+            }
+        }
+
+        private void UpdateEditModeLayouts()
+        {
+            if (!_isEditingInline) return;
+
+            int descH = _isDetailExpanded ? 360 : 250;
+            if (_pnlDescEditArea.Height != descH)
+            {
+                _pnlDescEditArea.Height = descH;
+            }
+
+            int notesH = _isDetailExpanded ? 210 : 165;
+            if (_pnlNotesEditArea.Height != notesH)
+            {
+                _pnlNotesEditArea.Height = notesH;
+            }
+
+            PositionDescEditPanes();
+        }
+
+        private void PositionDescEditPanes()
+        {
+            if (_pnlDescEditBody == null) return;
+            int w = Math.Max(180, _pnlDescEditBody.ClientSize.Width);
+            int h = Math.Max(120, _pnlDescEditBody.ClientSize.Height);
+
+            switch (_descEditMode)
+            {
+                case MarkdownEditMode.Write:
+                    _pnlDescPreviewBox.Visible = false;
+                    _txtEditDescription.Visible = true;
+                    _txtEditDescription.Bounds = new Rectangle(0, 0, w, h);
+                    break;
+
+                case MarkdownEditMode.Preview:
+                    _txtEditDescription.Visible = false;
+                    _pnlDescPreviewBox.Visible = true;
+                    _pnlDescPreviewBox.Bounds = new Rectangle(0, 0, w, h);
+                    break;
+
+                case MarkdownEditMode.Split:
+                    int gap = 8;
+                    int halfW = Math.Max(100, (w - gap) / 2);
+                    _txtEditDescription.Visible = true;
+                    _pnlDescPreviewBox.Visible = true;
+                    _txtEditDescription.Bounds = new Rectangle(0, 0, halfW, h);
+                    _pnlDescPreviewBox.Bounds = new Rectangle(halfW + gap, 0, Math.Max(100, w - halfW - gap), h);
+                    break;
+            }
+        }
+
+        private static Panel CreateMarkdownHostPanel()
+        {
+            var host = new Panel
+            {
+                BackColor = Color.FromArgb(250, 251, 252),
+                Padding = new Padding(10, 8, 10, 8),
+                Margin = new Padding(0)
+            };
+            host.Paint += (s, e) =>
+            {
+                using var p = new Pen(Color.FromArgb(226, 232, 240), 1);
+                e.Graphics.DrawRectangle(p, 0, 0, host.Width - 1, host.Height - 1);
+            };
+            host.Resize += (s, e) => host.Invalidate();
+            return host;
+        }
+
+        private static Control CreateInlineEditField(string labelText, Control inputControl)
+        {
+            var pnl = new Panel
+            {
+                Width = inputControl.Width + 10,
+                Height = 50,
+                Margin = new Padding(0, 0, 6, 4)
+            };
+            var lbl = new Label
+            {
+                Text = labelText,
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(75, 85, 99),
+                AutoSize = true,
+                Location = new Point(0, 0)
+            };
+            inputControl.Location = new Point(0, 18);
+            pnl.Controls.Add(lbl);
+            pnl.Controls.Add(inputControl);
+            return pnl;
+        }
+
+        private Button CreateToolbarPill(string text, string tooltipText, EventHandler onClick)
+        {
+            var btn = new Button
+            {
+                Text = text,
+                AutoSize = true,
+                Height = 25,
+                Padding = new Padding(7, 0, 7, 0),
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 4, 4)
+            };
+            btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+            btn.Click += onClick;
+            _detailTopToolTip?.SetToolTip(btn, tooltipText);
+            return btn;
+        }
+
+        private static void UpdateToolbarPillActive(Button btn, bool active)
+        {
+            if (active)
+            {
+                btn.BackColor = Color.FromArgb(224, 242, 254);
+                btn.ForeColor = Color.FromArgb(0, 102, 204);
+                btn.FlatAppearance.BorderColor = Color.FromArgb(125, 211, 252);
+            }
+            else
+            {
+                btn.BackColor = Color.White;
+                btn.ForeColor = Color.FromArgb(51, 65, 85);
+                btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            }
+        }
+
+        private static void ApplyMarkdownWrap(TextBox tb, string prefix, string suffix, string placeholder)
+        {
+            int start = tb.SelectionStart;
+            int length = tb.SelectionLength;
+            string selected = length > 0 ? tb.SelectedText : placeholder;
+            string replacement = prefix + selected + suffix;
+
+            tb.SelectedText = replacement;
+            if (length == 0)
+            {
+                tb.SelectionStart = start + prefix.Length;
+                tb.SelectionLength = placeholder.Length;
+            }
+            tb.Focus();
+        }
+
+        private static void ApplyMarkdownLinePrefix(TextBox tb, string prefix)
+        {
+            string text = tb.Text;
+            int start = tb.SelectionStart;
+            int lineStart = start > 0 ? text.LastIndexOf('\n', Math.Min(start - 1, text.Length - 1)) + 1 : 0;
+
+            tb.SelectionStart = lineStart;
+            tb.SelectionLength = 0;
+            tb.SelectedText = prefix;
+            tb.Focus();
+        }
+
+        private static void ApplyMarkdownCodeBlock(TextBox tb)
+        {
+            int start = tb.SelectionStart;
+            int length = tb.SelectionLength;
+            string selected = length > 0 ? tb.SelectedText : "code here";
+            string nl = Environment.NewLine;
+            string replacement = $"```{nl}{selected}{nl}```";
+
+            tb.SelectedText = replacement;
+            if (length == 0)
+            {
+                tb.SelectionStart = start + 3 + nl.Length;
+                tb.SelectionLength = "code here".Length;
+            }
+            tb.Focus();
         }
 
         private void OnDeleteClicked()
@@ -2125,7 +3510,9 @@ namespace KerkenezTicket.UI.Tabs
             base.OnHandleCreated(e);
             this.BeginInvoke(new Action(() =>
             {
+                LayoutDetailTopBar();
                 ApplySavedSplitterDistance();
+                SyncDetailContainerBounds();
                 UpdateDetailLayout();
             }));
         }
@@ -2135,55 +3522,74 @@ namespace KerkenezTicket.UI.Tabs
             try
             {
                 int totalW = _split.ClientSize.Width > 0 ? _split.ClientSize.Width : _split.Width;
-                if (totalW <= 200)
+                if (!this.IsHandleCreated || totalW <= 300)
                 {
-                    EventHandler? onResize = null;
-                    onResize = (s, e) =>
+                    if (!_pendingSplitterApply)
                     {
-                        if (_split.Width > 200)
+                        _pendingSplitterApply = true;
+                        EventHandler? onResize = null;
+                        onResize = (s, e) =>
                         {
-                            _split.Resize -= onResize;
-                            ApplySavedSplitterDistance();
-                        }
-                    };
-                    _split.Resize += onResize;
+                            int curW = _split.ClientSize.Width > 0 ? _split.ClientSize.Width : _split.Width;
+                            if (this.IsHandleCreated && curW > 300)
+                            {
+                                _split.Resize -= onResize;
+                                _pendingSplitterApply = false;
+                                ApplySavedSplitterDistance();
+                            }
+                        };
+                        _split.Resize += onResize;
+                    }
                     return;
                 }
 
-                int savedW = _configService.Settings.TicketDetailPanelWidth;
-                int rightW;
+                int savedListW = _userDesiredListWidth > 0
+                    ? _userDesiredListWidth
+                    : _configService.Settings.TicketListPanelWidth;
 
-                if (savedW >= 150 && savedW <= totalW - 150)
+                int targetListW;
+                if (savedListW >= 180 && savedListW <= totalW - _split.SplitterWidth - 180)
                 {
-                    rightW = savedW;
+                    targetListW = savedListW;
+                    _userDesiredListWidth = savedListW;
                 }
                 else
                 {
-                    // Screen-proportional initial size: ~40% of available content width (clamped 380..520)
-                    rightW = Math.Clamp((int)(totalW * 0.40), 380, Math.Min(520, totalW - 200));
-                    if (rightW < 150) rightW = Math.Max(100, totalW / 2);
-                    _configService.Settings.TicketDetailPanelWidth = rightW;
-                    _configService.SaveConfig(_configService.Settings);
+                    int defaultListW = Math.Clamp((int)Math.Round(totalW * 0.45), 320, 620);
+                    int maxListForRoomyDetail = totalW - _split.SplitterWidth - 440;
+                    if (maxListForRoomyDetail >= 260 && defaultListW > maxListForRoomyDetail)
+                    {
+                        defaultListW = maxListForRoomyDetail;
+                    }
+                    targetListW = Math.Clamp(defaultListW, 180, Math.Max(180, totalW - _split.SplitterWidth - 180));
                 }
 
-                int targetDist = totalW - rightW - _split.SplitterWidth;
-                if (targetDist < 100) targetDist = 100;
-                if (targetDist > totalW - 100) targetDist = totalW - 100;
+                int rightW = Math.Max(100, totalW - targetListW - _split.SplitterWidth);
 
+                _isApplyingSplitterDistance = true;
                 try
                 {
-                    _split.Panel1MinSize = Math.Min(150, targetDist);
-                    _split.Panel2MinSize = Math.Min(150, rightW);
-                }
-                catch { }
+                    try
+                    {
+                        _split.Panel1MinSize = Math.Min(220, Math.Max(100, targetListW));
+                        _split.Panel2MinSize = Math.Min(260, Math.Max(100, rightW));
+                    }
+                    catch { }
 
-                _split.SplitterDistance = targetDist;
-                _configService.Settings.TicketsSplitterDistance = _split.SplitterDistance;
+                    _split.SplitterDistance = targetListW;
+                    _isSplitterLayoutReady = true;
+                }
+                finally
+                {
+                    _isApplyingSplitterDistance = false;
+                }
+
+                SyncDetailContainerBounds();
                 UpdateDetailLayout();
             }
             catch (Exception ex)
             {
-                LogService.Warn("UI", $"Could not apply right sidebar width: {ex.Message}");
+                LogService.Warn("UI", $"Could not apply ticket splitter layout: {ex.Message}");
             }
         }
 
@@ -2199,14 +3605,14 @@ namespace KerkenezTicket.UI.Tabs
                 _configService.Settings.TicketsColumnWidths["Updated"] = _lvTickets.Columns[5].Width;
             }
 
-            int totalW = _split.ClientSize.Width > 0 ? _split.ClientSize.Width : _split.Width;
-            if (totalW > 300)
+            if (_isSplitterLayoutReady && !_isDetailExpanded && !_isAnimatingExpand && _userDesiredListWidth > 0)
             {
-                int rightW = totalW - _split.SplitterDistance - _split.SplitterWidth;
-                if (rightW >= 150 && rightW <= totalW - 150)
+                int totalW = _split.ClientSize.Width > 0 ? _split.ClientSize.Width : _split.Width;
+                _configService.Settings.TicketListPanelWidth = _userDesiredListWidth;
+                _configService.Settings.TicketsSplitterDistance = _userDesiredListWidth;
+                if (totalW > _userDesiredListWidth + _split.SplitterWidth)
                 {
-                    _configService.Settings.TicketDetailPanelWidth = rightW;
-                    _configService.Settings.TicketsSplitterDistance = _split.SplitterDistance;
+                    _configService.Settings.TicketDetailPanelWidth = totalW - _userDesiredListWidth - _split.SplitterWidth;
                 }
             }
         }
@@ -2529,6 +3935,17 @@ namespace KerkenezTicket.UI.Tabs
             {
                 _selectionDebounceTimer.Stop();
                 _selectionDebounceTimer.Dispose();
+                _expandAnimTimer.Stop();
+                _expandAnimTimer.Dispose();
+                DisableHighResTimer();
+                _previewDebounceTimer.Stop();
+                _previewDebounceTimer.Dispose();
+                _detailTopToolTip?.Dispose();
+                _animOverlay?.Dispose();
+            }
+            else
+            {
+                DisableHighResTimer();
             }
             base.Dispose(disposing);
         }

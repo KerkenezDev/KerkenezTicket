@@ -59,7 +59,7 @@ kticket uninstall [--yes]
 
 `kticket --mcp` runs a local stdio MCP (Model Context Protocol) server so AI coding agents and assistants can read and manage your tickets directly.
 
-Make sure `kticket` is on your `PATH` by running `kticket register` once (or replace `"kticket"` below with the full path to `kticket.exe`, e.g. `%LOCALAPPDATA%\Programs\Kerkenez\ticket\kticket.exe`).
+Make sure `kticket` is on your `PATH` by running `kticket register` once (or replace `"kticket"` below with the full path to `kticket.exe`, e.g. `%LOCALAPPDATA%\Programs\Kerkenez\bin\kticket.exe`).
 
 Add this to your agent's MCP configuration (Claude Desktop, Cursor, Windsurf, Antigravity, Cline, etc.):
 
@@ -96,7 +96,7 @@ You can uninstall Kerkenez Ticket at any time via:
 A complete uninstall cleans:
 1. Windows Settings Installed Apps registration
 2. User `PATH` environment variable registration
-3. Local CLI executable files in `%LOCALAPPDATA%\Programs\Kerkenez\ticket\`
+3. `kticket.exe` in `%LOCALAPPDATA%\Programs\Kerkenez\bin\` (only removing the shared `bin` folder and its `PATH` entry if no other Kerkenez CLIs remain)
 4. All tickets database, configuration, and backups in `%APPDATA%\Kerkenez\ticket\`
 
 ---

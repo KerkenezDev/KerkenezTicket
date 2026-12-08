@@ -804,21 +804,37 @@ namespace KerkenezTicket.CLI
 
         private static int HandleRegister()
         {
-            bool ok = CliInstallerService.EnsureInstalledAndRegistered();
-            if (ok)
+            var res = CliInstallerService.EnsureInstalledAndRegisteredDetailed();
+            switch (res.Status)
             {
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine("[SUCCESS] kticket installed and registered in User PATH.");
-                Console.ResetColor();
-                Console.WriteLine($"Location: {CliInstallerService.CliExecutablePath}");
-                return 0;
-            }
-            else
-            {
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine("[WARNING] Could not fully register kticket.");
-                Console.ResetColor();
-                return 1;
+                case CliInstallStatus.Installed:
+                case CliInstallStatus.Migrated:
+                case CliInstallStatus.UpToDate:
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.WriteLine($"[SUCCESS] {res.Message}");
+                    Console.ResetColor();
+                    Console.WriteLine($"Location: {res.ExecutablePath}");
+                    return 0;
+
+                case CliInstallStatus.LegacyCleanupPending:
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine($"[PARTIAL] {res.Message}");
+                    Console.ResetColor();
+                    Console.WriteLine($"Location: {res.ExecutablePath}");
+                    return 0;
+
+                case CliInstallStatus.LockedUpdatePending:
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine($"[PENDING] {res.Message}");
+                    Console.ResetColor();
+                    Console.WriteLine($"Location: {res.ExecutablePath}");
+                    return 1;
+
+                default:
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine($"[ERROR] {res.Message}");
+                    Console.ResetColor();
+                    return 1;
             }
         }
 

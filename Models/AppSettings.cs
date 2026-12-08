@@ -46,6 +46,7 @@ namespace KerkenezTicket.Models
         public int SidebarWidth { get; set; } = 168;
         public int TicketsSplitterDistance { get; set; } = 460;
         public int AppsSplitterDistance { get; set; } = 460;
+        public int TicketListPanelWidth { get; set; } = 0;
         public int TicketDetailPanelWidth { get; set; } = 0;
         public int AppDetailPanelWidth { get; set; } = 0;
         public string LastSelectedTicketId { get; set; } = "";
@@ -100,6 +101,7 @@ namespace KerkenezTicket.Models
                 SidebarWidth = 168,
                 TicketsSplitterDistance = 460,
                 AppsSplitterDistance = 460,
+                TicketListPanelWidth = 0,
                 TicketDetailPanelWidth = 0,
                 AppDetailPanelWidth = 0,
                 LastSelectedTicketId = "",
