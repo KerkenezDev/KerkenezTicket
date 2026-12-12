@@ -7,31 +7,21 @@ namespace KerkenezTicket.Services
 {
     public class ConfigService
     {
-        public static readonly string SuiteFolder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Kerkenez");
+        public static string RootDataFolder => AccountService.RootDataFolder;
 
-        private static string ResolveAppDataFolder()
-        {
-            string? overrideDir = Environment.GetEnvironmentVariable("KTICKET_DATA_DIR");
-            if (!string.IsNullOrWhiteSpace(overrideDir))
-            {
-                return Path.GetFullPath(overrideDir.Trim());
-            }
-            return Path.Combine(SuiteFolder, "ticket");
-        }
+        public static string AppDataFolder => AccountService.GetActiveAccountFolder();
 
-        public static readonly string AppDataFolder = ResolveAppDataFolder();
+        public static string DatabaseFilePath => Path.Combine(AppDataFolder, "tickets.db");
 
-        public static readonly string DatabaseFilePath = Path.Combine(AppDataFolder, "tickets.db");
+        public static string ConfigFilePath => Path.Combine(AppDataFolder, "config.json");
 
-        public static readonly string ConfigFilePath = Path.Combine(AppDataFolder, "config.json");
+        public static string BackupsFolder => Path.Combine(AppDataFolder, "backups");
 
-        public static readonly string BackupsFolder = Path.Combine(AppDataFolder, "backups");
+        public static string ArchivesFolder => Path.Combine(AppDataFolder, "archives");
 
-        public static readonly string AttachmentsFolder = Path.Combine(AppDataFolder, "attachments");
+        public static string AttachmentsFolder => Path.Combine(AppDataFolder, "attachments");
 
-        public static readonly string DefaultExportsFolder = Path.Combine(AppDataFolder, "exports");
+        public static string DefaultExportsFolder => Path.Combine(AppDataFolder, "exports");
 
         public static readonly string TempFolder = Path.Combine(
             Path.GetTempPath(),
@@ -43,7 +33,7 @@ namespace KerkenezTicket.Services
             PropertyNameCaseInsensitive = true
         };
 
-        public static bool IsFirstInstallation { get; } = !File.Exists(ConfigFilePath);
+        public static bool IsFirstInstallation => !File.Exists(ConfigFilePath);
 
         public AppSettings Settings { get; private set; }
 
@@ -53,6 +43,13 @@ namespace KerkenezTicket.Services
         {
             EnsureDirectories();
             Settings = LoadConfig();
+        }
+
+        public void ReloadForActiveAccount()
+        {
+            EnsureDirectories();
+            Settings = LoadConfig();
+            SettingsChanged?.Invoke();
         }
 
         public string GetExportDirectory()
@@ -81,9 +78,11 @@ namespace KerkenezTicket.Services
         {
             try
             {
-                if (!Directory.Exists(SuiteFolder))
+                AccountService.EnsureInitialized();
+
+                if (!Directory.Exists(RootDataFolder))
                 {
-                    Directory.CreateDirectory(SuiteFolder);
+                    Directory.CreateDirectory(RootDataFolder);
                 }
 
                 if (!Directory.Exists(AppDataFolder))
@@ -94,6 +93,11 @@ namespace KerkenezTicket.Services
                 if (!Directory.Exists(BackupsFolder))
                 {
                     Directory.CreateDirectory(BackupsFolder);
+                }
+
+                if (!Directory.Exists(ArchivesFolder))
+                {
+                    Directory.CreateDirectory(ArchivesFolder);
                 }
 
                 if (!Directory.Exists(AttachmentsFolder))
@@ -241,6 +245,29 @@ namespace KerkenezTicket.Services
                 s.DatabasePath = DatabaseFilePath;
             }
 
+            if (string.IsNullOrWhiteSpace(s.ColdArchiveDirectory))
+            {
+                s.ColdArchiveDirectory = ArchivesFolder;
+            }
+
+            if (s.ColdArchiveAfterDays < 1) s.ColdArchiveAfterDays = 90;
+            if (s.ColdArchiveAfterDays > 3650) s.ColdArchiveAfterDays = 3650;
+            if (s.ColdArchiveMaxShardSizeMb < 1) s.ColdArchiveMaxShardSizeMb = 15;
+            if (s.ColdArchiveMaxShardSizeMb > 250) s.ColdArchiveMaxShardSizeMb = 250;
+
+            s.Sync ??= new SyncSettings();
+            if (string.IsNullOrWhiteSpace(s.Sync.DeviceId))
+            {
+                s.Sync.DeviceId = Guid.NewGuid().ToString("N")[..16];
+            }
+            if (string.IsNullOrWhiteSpace(s.Sync.AuthMode))
+            {
+                s.Sync.AuthMode = "bearer";
+            }
+            if (s.Sync.TimeoutSeconds < 3 || s.Sync.TimeoutSeconds > 120) s.Sync.TimeoutSeconds = 15;
+            if (s.Sync.AutoSyncIntervalSeconds < 0 || s.Sync.AutoSyncIntervalSeconds > 86400) s.Sync.AutoSyncIntervalSeconds = 60;
+            if (s.Sync.MaxAttachmentSyncMb < 1 || s.Sync.MaxAttachmentSyncMb > 250) s.Sync.MaxAttachmentSyncMb = 25;
+
             if (string.IsNullOrWhiteSpace(s.TicketIdPrefix)) s.TicketIdPrefix = "KT-";
             if (string.IsNullOrWhiteSpace(s.Language)) s.Language = "en";
             if (string.IsNullOrWhiteSpace(s.ListViewGrouping)) s.ListViewGrouping = "Status";
@@ -287,14 +314,15 @@ namespace KerkenezTicket.Services
                 }
                 catch { }
 
-                // 6. Delete AppData directory (%APPDATA%\Kerkenez\ticket)
-                if (Directory.Exists(AppDataFolder))
+                // 6. Delete root AppData directory (%APPDATA%\Kerkenez\ticket and all account buckets)
+                string rootDir = RootDataFolder;
+                if (Directory.Exists(rootDir))
                 {
                     for (int i = 0; i < 3; i++)
                     {
                         try
                         {
-                            Directory.Delete(AppDataFolder, true);
+                            Directory.Delete(rootDir, true);
                             break;
                         }
                         catch
@@ -305,7 +333,7 @@ namespace KerkenezTicket.Services
                 }
 
                 // 7. If parent directory (%APPDATA%\Kerkenez) is now empty, delete it
-                string? parent = Path.GetDirectoryName(AppDataFolder);
+                string? parent = Path.GetDirectoryName(rootDir);
                 if (parent != null && Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any())
                 {
                     try { Directory.Delete(parent, false); } catch { }

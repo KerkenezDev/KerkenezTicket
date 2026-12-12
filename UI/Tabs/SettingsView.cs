@@ -17,6 +17,8 @@ namespace KerkenezTicket.UI.Tabs
 
         public event Action? SettingsSaved;
         public event Action? TicketsRestored;
+        public event Action<string>? AccountSwitched;
+        public event Action? SyncCompleted;
 
         // Card 1: Ticket Defaults
         private ComboBox _cboDefaultApp = null!;
@@ -62,8 +64,49 @@ namespace KerkenezTicket.UI.Tabs
         // Card 4: CLI & MCP
         private Label _lblCliPathInfo = null!;
         private Label _lblCliStatus = null!;
-        private Button _btnCliRetryUpdate = null!;
+        private Label _lblCliPathRegStatus = null!;
+        private Button _btnInstallCli = null!;
+        private Button _btnAddToPath = null!;
+        private Button _btnRemoveCli = null!;
+        private bool _isDownloadingCli = false;
         private CliInstallResult? _lastCliResult;
+
+        // Card 3 (Cold Archives)
+        private CheckBox _chkColdArchiveEnabled = null!;
+        private NumericUpDown _numColdArchiveDays = null!;
+        private NumericUpDown _numColdArchiveMaxShardMb = null!;
+        private TextBox _txtColdArchiveDir = null!;
+        private Button _btnBrowseColdArchiveDir = null!;
+        private Button _btnRunColdArchiveNow = null!;
+        private Label _lblColdArchiveStatus = null!;
+        private ListView _lvColdArchives = null!;
+        private Button _btnRestoreColdArchive = null!;
+
+        // Card 5: Remote Sync Hub (kt-sync/1)
+        private CheckBox _chkSyncEnabled = null!;
+        private TextBox _txtSyncUrl = null!;
+        private TextBox _txtSyncRemoteAccount = null!;
+        private ComboBox _cboSyncAuthMode = null!;
+        private TextBox _txtSyncToken = null!;
+        private TextBox _txtSyncHeaderName = null!;
+        private TextBox _txtSyncHeaderValue = null!;
+        private CheckBox _chkSyncAllowInsecureTls = null!;
+        private TextBox _txtSyncCertPin = null!;
+        private NumericUpDown _numSyncIntervalSec = null!;
+        private CheckBox _chkSyncAttachments = null!;
+        private Button _btnSyncTest = null!;
+        private Button _btnSyncNow = null!;
+        private Label _lblSyncStatus = null!;
+
+        // Card 6: Accounts & Identity Buckets
+        private ListView _lvAccounts = null!;
+        private Button _btnSwitchAccount = null!;
+        private Button _btnDeleteAccount = null!;
+        private TextBox _txtNewAccountId = null!;
+        private TextBox _txtNewAccountName = null!;
+        private TextBox _txtNewAccountPrefix = null!;
+        private Button _btnCreateAccount = null!;
+        private Label _lblAccountStatus = null!;
 
         // Action Bar
         private Button _btnSave = null!;
@@ -731,6 +774,166 @@ namespace KerkenezTicket.UI.Tabs
             rowFormat.Controls.Add(_cboDefaultExportFormat);
             card3.Controls.Add(rowFormat);
 
+            // Cold Archives Divider & Section
+            var pnlColdSep = new Panel
+            {
+                Width = CardWidth - 48,
+                Height = 1,
+                BackColor = Color.FromArgb(230, 235, 242),
+                Margin = new Padding(0, 14, 0, 14)
+            };
+            card3.Controls.Add(pnlColdSep);
+
+            var lblColdHeader = new Label
+            {
+                Text = "🧊  Cold Archives (Size-Capped .ktarchive.gz Shards)",
+                Font = new Font("Segoe UI", 10F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 35, 45),
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            card3.Controls.Add(lblColdHeader);
+
+            _chkColdArchiveEnabled = new CheckBox
+            {
+                Text = "Automatically archive Done / Killed tickets older than threshold into cold shards",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 9F),
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            card3.Controls.Add(_chkColdArchiveEnabled);
+
+            var rowColdParams = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+
+            var lblColdDays = new Label { Text = "Archive After (Days):", AutoSize = true, Margin = new Padding(0, 5, 6, 0), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold) };
+            _numColdArchiveDays = new NumericUpDown { Minimum = 1, Maximum = 3650, Value = 90, Width = 70, Font = new Font("Segoe UI", 9F) };
+            var lblColdShard = new Label { Text = "Max Shard Size (MB):", AutoSize = true, Margin = new Padding(20, 5, 6, 0), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold) };
+            _numColdArchiveMaxShardMb = new NumericUpDown { Minimum = 1, Maximum = 250, Value = 15, Width = 65, Font = new Font("Segoe UI", 9F) };
+
+            rowColdParams.Controls.Add(lblColdDays);
+            rowColdParams.Controls.Add(_numColdArchiveDays);
+            rowColdParams.Controls.Add(lblColdShard);
+            rowColdParams.Controls.Add(_numColdArchiveMaxShardMb);
+            card3.Controls.Add(rowColdParams);
+
+            var lblColdDir = new Label { Text = "Cold Archive Folder:", Font = new Font("Segoe UI", 9F, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+            card3.Controls.Add(lblColdDir);
+
+            var rowColdDir = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            _txtColdArchiveDir = new TextBox { Width = 570, Font = new Font("Consolas", 9F) };
+            _btnBrowseColdArchiveDir = new Button
+            {
+                Text = "Browse...",
+                Width = 120,
+                Height = 28,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F),
+                BackColor = Color.FromArgb(240, 242, 245),
+                Margin = new Padding(8, 0, 0, 0),
+                Cursor = Cursors.Hand
+            };
+            _btnBrowseColdArchiveDir.FlatAppearance.BorderColor = Color.FromArgb(215, 222, 230);
+            _btnBrowseColdArchiveDir.Click += (s, e) =>
+            {
+                using var fbd = new FolderBrowserDialog
+                {
+                    Description = "Select Cold Archive Directory",
+                    SelectedPath = Directory.Exists(_txtColdArchiveDir.Text) ? _txtColdArchiveDir.Text : ConfigService.ArchivesFolder
+                };
+                if (fbd.ShowDialog(this) == DialogResult.OK)
+                {
+                    _txtColdArchiveDir.Text = fbd.SelectedPath;
+                }
+            };
+            rowColdDir.Controls.Add(_txtColdArchiveDir);
+            rowColdDir.Controls.Add(_btnBrowseColdArchiveDir);
+            card3.Controls.Add(rowColdDir);
+
+            var rowColdActions = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+
+            _btnRunColdArchiveNow = new Button
+            {
+                Text = "🧊  Run Cold Archive Now",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(240, 243, 248),
+                ForeColor = Color.FromArgb(0, 102, 204),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            _btnRunColdArchiveNow.FlatAppearance.BorderColor = Color.FromArgb(190, 210, 235);
+            _btnRunColdArchiveNow.Click += OnRunColdArchiveNowClicked;
+
+            _btnRestoreColdArchive = new Button
+            {
+                Text = "📤  Restore Selected Archived Ticket",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F),
+                BackColor = Color.FromArgb(245, 247, 250),
+                Cursor = Cursors.Hand
+            };
+            _btnRestoreColdArchive.FlatAppearance.BorderColor = Color.FromArgb(215, 222, 230);
+            _btnRestoreColdArchive.Click += OnRestoreColdArchiveSelectedClicked;
+
+            rowColdActions.Controls.Add(_btnRunColdArchiveNow);
+            rowColdActions.Controls.Add(_btnRestoreColdArchive);
+            card3.Controls.Add(rowColdActions);
+
+            _lvColdArchives = new ListView
+            {
+                Width = CardWidth - 48,
+                Height = 110,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = false,
+                GridLines = true,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Segoe UI", 8.5F),
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            _lvColdArchives.Columns.Add("ID", 70);
+            _lvColdArchives.Columns.Add("App", 90);
+            _lvColdArchives.Columns.Add("Status", 70);
+            _lvColdArchives.Columns.Add("Title", 280);
+            _lvColdArchives.Columns.Add("Shard", 190);
+            card3.Controls.Add(_lvColdArchives);
+
+            _lblColdArchiveStatus = new Label
+            {
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(90, 96, 108),
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            card3.Controls.Add(_lblColdArchiveStatus);
+
             mainFlow.Controls.Add(card3);
 
             // ==================== Card 4: Terminal CLI & MCP Server (kticket) ====================
@@ -739,11 +942,11 @@ namespace KerkenezTicket.UI.Tabs
 
             var lblCliDesc = new Label
             {
-                Text = "kticket is installed in the shared Kerkenez suite bin folder (%LOCALAPPDATA%\\Programs\\Kerkenez\\bin) and registered in your Windows User PATH.",
+                Text = "Optional terminal CLI & MCP server. Kerkenez Ticket never installs executables or edits PATH automatically — click Install CLI to download kticket.exe from GitHub Releases with SHA-256 verification.",
                 Font = new Font("Segoe UI", 8.5F),
                 ForeColor = Color.FromArgb(70, 75, 85),
                 Width = CardWidth - 48,
-                Height = 32,
+                Height = 34,
                 Margin = new Padding(0, 0, 0, 6)
             };
             card4.Controls.Add(lblCliDesc);
@@ -758,7 +961,29 @@ namespace KerkenezTicket.UI.Tabs
             };
             card4.Controls.Add(_lblCliPathInfo);
 
-            var rowCliStatus = new FlowLayoutPanel
+            _lblCliStatus = new Label
+            {
+                Text = "Checking CLI status...",
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(40, 167, 69),
+                AutoSize = true,
+                MaximumSize = new Size(CardWidth - 48, 0),
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            card4.Controls.Add(_lblCliStatus);
+
+            _lblCliPathRegStatus = new Label
+            {
+                Text = "Checking User PATH...",
+                Font = new Font("Segoe UI", 8.5F),
+                ForeColor = Color.FromArgb(90, 96, 108),
+                AutoSize = true,
+                MaximumSize = new Size(CardWidth - 48, 0),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            card4.Controls.Add(_lblCliPathRegStatus);
+
+            var rowCliInstallActions = new FlowLayoutPanel
             {
                 Width = CardWidth - 48,
                 AutoSize = true,
@@ -767,41 +992,58 @@ namespace KerkenezTicket.UI.Tabs
                 Margin = new Padding(0, 0, 0, 10)
             };
 
-            _lblCliStatus = new Label
+            _btnInstallCli = new Button
             {
-                Text = "Checking CLI status...",
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(40, 167, 69),
+                Text = "⬇  Install CLI",
                 AutoSize = true,
-                MaximumSize = new Size(CardWidth - 180, 0),
-                Margin = new Padding(0, 4, 10, 0)
-            };
-
-            _btnCliRetryUpdate = new Button
-            {
-                Text = "↻ Retry Update",
-                AutoSize = true,
-                Height = 26,
-                Padding = new Padding(8, 0, 8, 0),
+                Height = 32,
+                Padding = new Padding(14, 0, 14, 0),
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
-                BackColor = Color.FromArgb(217, 119, 6),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(0, 102, 204),
                 ForeColor = Color.White,
                 Cursor = Cursors.Hand,
-                Visible = false,
-                Margin = new Padding(0)
+                Margin = new Padding(0, 0, 8, 4)
             };
-            _btnCliRetryUpdate.FlatAppearance.BorderSize = 0;
-            _btnCliRetryUpdate.Click += (s, e) =>
-            {
-                var res = CliInstallerService.EnsureInstalledAndRegisteredDetailed();
-                UpdateCliStatus(res);
-                _lblSaveToast.Text = (res.IsLocked || res.LegacyCleanupPending) ? $"⚠️ {res.Message}" : $"✓ {res.Message}";
-            };
+            _btnInstallCli.FlatAppearance.BorderSize = 0;
+            _btnInstallCli.Click += OnInstallCliClicked;
 
-            rowCliStatus.Controls.Add(_lblCliStatus);
-            rowCliStatus.Controls.Add(_btnCliRetryUpdate);
-            card4.Controls.Add(rowCliStatus);
+            _btnAddToPath = new Button
+            {
+                Text = "⚡  Add to PATH",
+                AutoSize = true,
+                Height = 32,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(240, 243, 248),
+                ForeColor = Color.FromArgb(0, 102, 204),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 4)
+            };
+            _btnAddToPath.FlatAppearance.BorderColor = Color.FromArgb(190, 210, 235);
+            _btnAddToPath.Click += OnAddCliToPathClicked;
+
+            _btnRemoveCli = new Button
+            {
+                Text = "🗑️  Remove CLI",
+                AutoSize = true,
+                Height = 32,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F),
+                BackColor = Color.FromArgb(254, 242, 242),
+                ForeColor = Color.FromArgb(220, 38, 38),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            _btnRemoveCli.FlatAppearance.BorderColor = Color.FromArgb(252, 165, 165);
+            _btnRemoveCli.Click += OnRemoveCliClicked;
+
+            rowCliInstallActions.Controls.Add(_btnInstallCli);
+            rowCliInstallActions.Controls.Add(_btnAddToPath);
+            rowCliInstallActions.Controls.Add(_btnRemoveCli);
+            card4.Controls.Add(rowCliInstallActions);
 
             var txtCliHelp = new TextBox
             {
@@ -816,32 +1058,28 @@ namespace KerkenezTicket.UI.Tabs
                 BorderStyle = BorderStyle.None,
                 Margin = new Padding(0, 0, 0, 10),
                 Text =
-@"# 1. Create a ticket
-kticket add ""<title>"" -a <app> -p <priority> -t <type> [-d <desc>]
-  Example: kticket add ""fix a refresh error sync on x situation"" -a myapp -p high -t sync
+@"# 1. Create a ticket (supports --desc-file & --json for agents)
+kticket add ""<title>"" -a <app> -p <priority> -t <type> [-d <desc>|--desc-file <path>] [--json]
 
-# 2. List tickets (with optional filters)
-kticket list
-kticket list --app myapp --status doing
-kticket list --type bug --status todo
+# 2. List & filter tickets
+kticket list --app myapp --open-only --json
+kticket list --status todo --priority high --tag sync --limit 20
 
-# 3. View ticket details & work notes
-kticket view KT-1
+# 3. View or edit non-interactively
+kticket view KT-1 --json
+kticket edit KT-1 --title ""New title"" --add-tag cli --status doing --json
 
-# 4. Update status (backlog | todo | doing | done | killed)
-kticket status KT-1 doing
+# 4. Update status (draft | backlog | todo | doing | done | killed)
+kticket status KT-1 doing --json
 kticket done KT-1
-kticket kill KT-1
 
-# 5. Export single-file unencrypted JSON backup
-kticket export
-kticket export my_tickets.json
+# 5. Append work notes & attach files
+kticket note KT-1 --note-file ./trace.log --json
+kticket attach KT-1 ./crash.log --json
 
-# 6. Start stdio MCP server for AI agents
-kticket --mcp
-
-# 7. Check / re-register CLI in PATH
-kticket register"
+# 6. Agent skill generator & MCP server
+kticket --skill > SKILL.md
+kticket --mcp"
             };
             card4.Controls.Add(txtCliHelp);
 
@@ -862,16 +1100,18 @@ kticket register"
                 Padding = new Padding(12, 0, 12, 0),
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                BackColor = Color.FromArgb(0, 102, 204),
-                ForeColor = Color.White,
+                BackColor = Color.FromArgb(240, 243, 248),
+                ForeColor = Color.FromArgb(0, 102, 204),
                 Cursor = Cursors.Hand,
                 Margin = new Padding(0, 0, 8, 6)
             };
-            btnCopyMcpConfig.FlatAppearance.BorderSize = 0;
+            btnCopyMcpConfig.FlatAppearance.BorderColor = Color.FromArgb(190, 210, 235);
             btnCopyMcpConfig.Click += (s, e) =>
             {
-                Clipboard.SetText(CliInstallerService.GetMcpConfigJson(useFullPath: false));
-                _lblSaveToast.Text = "✓ MCP JSON config copied to clipboard!";
+                Clipboard.SetText(CliInstallerService.GetMcpConfigJson());
+                _lblSaveToast.Text = CliInstallerService.IsPathRegistered()
+                    ? "✓ MCP JSON config copied to clipboard!"
+                    : "✓ MCP JSON config (using full CLI path) copied to clipboard!";
             };
 
             var btnCopyCliPath = new Button
@@ -901,49 +1141,307 @@ kticket register"
                 Height = 30,
                 Padding = new Padding(12, 0, 12, 0),
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                BackColor = Color.FromArgb(240, 243, 248),
-                ForeColor = Color.FromArgb(0, 102, 204),
-                Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, 8, 6)
-            };
-            btnCopySample.FlatAppearance.BorderColor = Color.FromArgb(190, 210, 235);
-            btnCopySample.Click += (s, e) =>
-            {
-                Clipboard.SetText("kticket add \"fix a refresh error sync on x situation\" -a myapp -p high -t sync");
-                _lblSaveToast.Text = "✓ Sample command copied to clipboard!";
-            };
-
-            var btnRegisterCli = new Button
-            {
-                Text = "⚡  Register / Update CLI in PATH",
-                AutoSize = true,
-                Height = 30,
-                Padding = new Padding(12, 0, 12, 0),
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.5F),
                 BackColor = Color.FromArgb(245, 247, 250),
                 ForeColor = Color.FromArgb(50, 54, 62),
                 Cursor = Cursors.Hand,
                 Margin = new Padding(0, 0, 0, 6)
             };
-            btnRegisterCli.FlatAppearance.BorderColor = Color.FromArgb(215, 222, 230);
-            btnRegisterCli.Click += (s, e) =>
+            btnCopySample.FlatAppearance.BorderColor = Color.FromArgb(215, 222, 230);
+            btnCopySample.Click += (s, e) =>
             {
-                var res = CliInstallerService.EnsureInstalledAndRegisteredDetailed();
-                UpdateCliStatus(res);
-                _lblSaveToast.Text = res.IsLocked || res.LegacyCleanupPending
-                    ? $"⚠️ {res.Message}"
-                    : (res.Success ? $"✓ {res.Message}" : $"⚠️ {res.Message}");
+                Clipboard.SetText("kticket add \"fix a refresh error sync on x situation\" -a myapp -p high -t sync");
+                _lblSaveToast.Text = "✓ Sample command copied to clipboard!";
             };
 
             rowCliActions.Controls.Add(btnCopyMcpConfig);
             rowCliActions.Controls.Add(btnCopyCliPath);
             rowCliActions.Controls.Add(btnCopySample);
-            rowCliActions.Controls.Add(btnRegisterCli);
             card4.Controls.Add(rowCliActions);
 
             mainFlow.Controls.Add(card4);
+
+            // ==================== Card 5: Remote Sync Hub (Optional kt-sync/1) ====================
+            var card5 = CreateCardPanel(CardWidth);
+            card5.Controls.Add(CreateSectionHeader("☁️  Remote Sync Hub (Optional kt-sync/1)"));
+
+            var lblSyncDesc = new Label
+            {
+                Text = "Local SQLite always comes first. Optionally sync delta changes and attachments with a self-hosted kt-sync/1 hub (Docker, Entware router, KeenDNS, or custom server).",
+                Font = new Font("Segoe UI", 8.5F),
+                ForeColor = Color.FromArgb(70, 75, 85),
+                Width = CardWidth - 48,
+                Height = 34,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            card5.Controls.Add(lblSyncDesc);
+
+            _chkSyncEnabled = new CheckBox
+            {
+                Text = "Enable remote synchronization for this account",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            card5.Controls.Add(_chkSyncEnabled);
+
+            var rowSyncUrl = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            _txtSyncUrl = new TextBox
+            {
+                Font = new Font("Consolas", 9F),
+                PlaceholderText = "http://192.168.1.1:8787 or https://mybox.keenetic.link/kticket"
+            };
+            _txtSyncRemoteAccount = new TextBox
+            {
+                Font = new Font("Consolas", 9F),
+                PlaceholderText = "(defaults to active account ID)"
+            };
+            rowSyncUrl.Controls.Add(CreateFormColumn("Sync Server Base URL:", "Direct IP, hostname, KeenDNS, or subpath URL", _txtSyncUrl, 450));
+            rowSyncUrl.Controls.Add(CreateFormColumn("Remote Account ID:", "Optional remote bucket override", _txtSyncRemoteAccount, 240));
+            card5.Controls.Add(rowSyncUrl);
+
+            var rowSyncAuth = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            _cboSyncAuthMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F), Height = 28 };
+            _cboSyncAuthMode.Items.AddRange(new[] { "bearer", "header", "none" });
+            _txtSyncToken = new TextBox { Font = new Font("Consolas", 9F), UseSystemPasswordChar = true, PlaceholderText = "Bearer token (stored encrypted per account)" };
+            rowSyncAuth.Controls.Add(CreateFormColumn("Auth Mode:", "Authorization mode", _cboSyncAuthMode, 160));
+            rowSyncAuth.Controls.Add(CreateFormColumn("Bearer Token:", "Saved in per-account DPAPI secrets.dat", _txtSyncToken, 530));
+            card5.Controls.Add(rowSyncAuth);
+
+            var rowSyncCustomHeader = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            _txtSyncHeaderName = new TextBox { Font = new Font("Consolas", 9F), PlaceholderText = "e.g. X-Api-Key" };
+            _txtSyncHeaderValue = new TextBox { Font = new Font("Consolas", 9F), UseSystemPasswordChar = true, PlaceholderText = "Custom header secret (when Auth Mode = header)" };
+            rowSyncCustomHeader.Controls.Add(CreateFormColumn("Custom Header Name:", "Used when Auth Mode is 'header'", _txtSyncHeaderName, 220));
+            rowSyncCustomHeader.Controls.Add(CreateFormColumn("Custom Header Value:", "Stored encrypted per account", _txtSyncHeaderValue, 470));
+            card5.Controls.Add(rowSyncCustomHeader);
+
+            var rowSyncTls = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            _txtSyncCertPin = new TextBox { Font = new Font("Consolas", 9F), PlaceholderText = "Optional 64-hex SHA-256 cert pin" };
+            _numSyncIntervalSec = new NumericUpDown { Minimum = 0, Maximum = 86400, Value = 60, Height = 28, Font = new Font("Segoe UI", 9F) };
+            rowSyncTls.Controls.Add(CreateFormColumn("Pinned Server Cert SHA-256:", "Optional TLS leaf pin for LAN/KeenDNS", _txtSyncCertPin, 450));
+            rowSyncTls.Controls.Add(CreateFormColumn("Auto-Sync Interval (s):", "0 = manual only", _numSyncIntervalSec, 240));
+            card5.Controls.Add(rowSyncTls);
+
+            _chkSyncAllowInsecureTls = new CheckBox
+            {
+                Text = "Allow self-signed / untrusted TLS certificates (LAN / router HTTPS when not using cert pin)",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F),
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            card5.Controls.Add(_chkSyncAllowInsecureTls);
+
+            _chkSyncAttachments = new CheckBox
+            {
+                Text = "Synchronize attachments & cold-archive shards via content-addressed blobs",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            card5.Controls.Add(_chkSyncAttachments);
+
+            var rowSyncActions = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            _btnSyncTest = new Button
+            {
+                Text = "🔌  Test Connection",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(240, 243, 248),
+                ForeColor = Color.FromArgb(0, 102, 204),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            _btnSyncTest.FlatAppearance.BorderColor = Color.FromArgb(190, 210, 235);
+            _btnSyncTest.Click += OnTestSyncConnectionClicked;
+
+            _btnSyncNow = new Button
+            {
+                Text = "🔄  Sync Now",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(0, 102, 204),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
+            };
+            _btnSyncNow.FlatAppearance.BorderSize = 0;
+            _btnSyncNow.Click += OnSyncNowClicked;
+
+            rowSyncActions.Controls.Add(_btnSyncTest);
+            rowSyncActions.Controls.Add(_btnSyncNow);
+            card5.Controls.Add(rowSyncActions);
+
+            _lblSyncStatus = new Label
+            {
+                AutoSize = true,
+                MaximumSize = new Size(CardWidth - 48, 0),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(90, 96, 108),
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            card5.Controls.Add(_lblSyncStatus);
+
+            mainFlow.Controls.Add(card5);
+
+            // ==================== Card 6: Accounts & Identity Buckets ====================
+            var card6 = CreateCardPanel(CardWidth);
+            card6.Controls.Add(CreateSectionHeader("👤  Accounts & Identity Buckets"));
+
+            var lblAccDesc = new Label
+            {
+                Text = "Each account stores its own isolated tickets.db, config.json, attachments, cold archives, and encrypted sync credentials under %APPDATA%\\Kerkenez\\ticket\\accounts\\<id>.",
+                Font = new Font("Segoe UI", 8.5F),
+                ForeColor = Color.FromArgb(70, 75, 85),
+                Width = CardWidth - 48,
+                Height = 34,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            card6.Controls.Add(lblAccDesc);
+
+            _lvAccounts = new ListView
+            {
+                Width = CardWidth - 48,
+                Height = 115,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = false,
+                GridLines = true,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Segoe UI", 8.5F),
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            _lvAccounts.Columns.Add("ID", 110);
+            _lvAccounts.Columns.Add("Active", 65);
+            _lvAccounts.Columns.Add("Display Name", 170);
+            _lvAccounts.Columns.Add("Folder", 360);
+            card6.Controls.Add(_lvAccounts);
+
+            var rowAccButtons = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0, 0, 0, 12)
+            };
+            _btnSwitchAccount = new Button
+            {
+                Text = "⇄  Switch to Selected",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(0, 102, 204),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            _btnSwitchAccount.FlatAppearance.BorderSize = 0;
+            _btnSwitchAccount.Click += OnSwitchAccountClicked;
+
+            _btnDeleteAccount = new Button
+            {
+                Text = "🗑️  Delete Selected Account",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F),
+                BackColor = Color.FromArgb(254, 242, 242),
+                ForeColor = Color.FromArgb(220, 38, 38),
+                Cursor = Cursors.Hand
+            };
+            _btnDeleteAccount.FlatAppearance.BorderColor = Color.FromArgb(252, 165, 165);
+            _btnDeleteAccount.Click += OnDeleteAccountClicked;
+
+            rowAccButtons.Controls.Add(_btnSwitchAccount);
+            rowAccButtons.Controls.Add(_btnDeleteAccount);
+            card6.Controls.Add(rowAccButtons);
+
+            var rowNewAcc = new FlowLayoutPanel
+            {
+                Width = CardWidth - 48,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            _txtNewAccountId = new TextBox { Font = new Font("Consolas", 9F), PlaceholderText = "e.g. work" };
+            _txtNewAccountName = new TextBox { Font = new Font("Segoe UI", 9F), PlaceholderText = "e.g. Work Team" };
+            _txtNewAccountPrefix = new TextBox { Font = new Font("Consolas", 9F), Text = "KT-" };
+            rowNewAcc.Controls.Add(CreateFormColumn("New Account ID:", "lowercase a-z, 0-9, -, _", _txtNewAccountId, 180));
+            rowNewAcc.Controls.Add(CreateFormColumn("Display Name:", "Human-friendly label", _txtNewAccountName, 240));
+            rowNewAcc.Controls.Add(CreateFormColumn("Ticket Prefix:", "e.g. WK-, UNI-", _txtNewAccountPrefix, 120));
+
+            _btnCreateAccount = new Button
+            {
+                Text = "➕  Create & Switch",
+                AutoSize = true,
+                Height = 30,
+                Padding = new Padding(12, 0, 12, 0),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                BackColor = Color.FromArgb(240, 243, 248),
+                ForeColor = Color.FromArgb(0, 102, 204),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 22, 0, 0)
+            };
+            _btnCreateAccount.FlatAppearance.BorderColor = Color.FromArgb(190, 210, 235);
+            _btnCreateAccount.Click += OnCreateAccountClicked;
+            rowNewAcc.Controls.Add(_btnCreateAccount);
+            card6.Controls.Add(rowNewAcc);
+
+            _lblAccountStatus = new Label
+            {
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(90, 96, 108),
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            card6.Controls.Add(_lblAccountStatus);
+
+            mainFlow.Controls.Add(card6);
 
             // ==================== Bottom Sticky Actions Bar ====================
             var actionBar = new Panel
@@ -1179,6 +1677,33 @@ kticket register"
                 _ => 0
             };
 
+            // Cold Archives
+            _chkColdArchiveEnabled.Checked = s.ColdArchiveEnabled;
+            _numColdArchiveDays.Value = Math.Clamp(s.ColdArchiveAfterDays, 1, 3650);
+            _numColdArchiveMaxShardMb.Value = Math.Clamp(s.ColdArchiveMaxShardSizeMb, 1, 250);
+            _txtColdArchiveDir.Text = !string.IsNullOrWhiteSpace(s.ColdArchiveDirectory) ? s.ColdArchiveDirectory : ConfigService.ArchivesFolder;
+            LoadColdArchivesList();
+
+            // Sync
+            var sync = s.Sync ?? new SyncSettings();
+            var secrets = AccountSecretStore.LoadSecrets(AccountService.ActiveAccountId);
+            _chkSyncEnabled.Checked = sync.Enabled;
+            _txtSyncUrl.Text = sync.ServerBaseUrl ?? "";
+            _txtSyncRemoteAccount.Text = sync.RemoteAccountId ?? "";
+            _cboSyncAuthMode.SelectedItem = sync.AuthMode ?? "bearer";
+            if (_cboSyncAuthMode.SelectedIndex < 0) _cboSyncAuthMode.SelectedIndex = 0;
+            _txtSyncToken.Text = secrets.SyncBearerToken ?? "";
+            _txtSyncHeaderName.Text = secrets.CustomAuthHeaderName ?? "";
+            _txtSyncHeaderValue.Text = secrets.CustomAuthHeaderValue ?? "";
+            _chkSyncAllowInsecureTls.Checked = sync.AllowInsecureTls;
+            _txtSyncCertPin.Text = sync.PinnedServerCertSha256 ?? "";
+            _numSyncIntervalSec.Value = Math.Clamp(sync.AutoSyncIntervalSeconds, 0, 86400);
+            _chkSyncAttachments.Checked = sync.SyncAttachments;
+            RefreshSyncStatusLabel();
+
+            // Accounts
+            LoadAccountsList();
+
             LoadExistingBackups();
             UpdateCliStatus(_lastCliResult);
         }
@@ -1190,38 +1715,165 @@ kticket register"
                 _lastCliResult = result;
             }
 
-            if (_lblCliStatus == null || _lblCliPathInfo == null) return;
+            if (_lblCliStatus == null || _lblCliPathInfo == null || _lblCliPathRegStatus == null) return;
 
             _lblCliPathInfo.Text = $"Binary: {CliInstallerService.CliExecutablePath}";
 
-            var effective = result ?? _lastCliResult;
-            if (effective != null && (effective.IsLocked || effective.LegacyCleanupPending))
-            {
-                _lblCliStatus.ForeColor = Color.FromArgb(180, 83, 9);
-                _lblCliStatus.Text = $"⚠️  {effective.Message}";
-                _btnCliRetryUpdate.Visible = true;
-                return;
-            }
-
-            _btnCliRetryUpdate.Visible = false;
             bool installed = CliInstallerService.IsCliInstalled();
             bool pathOk = CliInstallerService.IsPathRegistered();
+            bool hasArtifacts = CliInstallerService.HasAnyCliArtifacts();
 
-            if (installed && pathOk)
+            if (_btnInstallCli != null)
             {
-                _lblCliStatus.ForeColor = Color.FromArgb(34, 134, 58);
-                _lblCliStatus.Text = "✓ Installed in shared suite bin folder and registered in User PATH.";
+                _btnInstallCli.Text = installed ? "⬇  Update CLI" : "⬇  Install CLI";
+                _btnInstallCli.Enabled = !_isDownloadingCli;
+            }
+            if (_btnAddToPath != null)
+            {
+                _btnAddToPath.Enabled = !_isDownloadingCli && installed && !pathOk;
+                _btnAddToPath.Text = pathOk ? "✓  In User PATH" : "⚡  Add to PATH";
+            }
+            if (_btnRemoveCli != null)
+            {
+                _btnRemoveCli.Enabled = !_isDownloadingCli && hasArtifacts;
+            }
+
+            var effective = result ?? _lastCliResult;
+            if (effective != null && !effective.Success)
+            {
+                _lblCliStatus.ForeColor = effective.IsLocked
+                    ? Color.FromArgb(180, 83, 9)
+                    : Color.FromArgb(200, 35, 51);
+                _lblCliStatus.Text = $"⚠️  {effective.Message}";
             }
             else if (installed)
             {
-                _lblCliStatus.ForeColor = Color.FromArgb(180, 83, 9);
-                _lblCliStatus.Text = "⚠️ Installed, but shared suite bin folder is not yet in User PATH.";
+                _lblCliStatus.ForeColor = Color.FromArgb(34, 134, 58);
+                _lblCliStatus.Text = effective != null && effective.Success && effective.Status == CliInstallStatus.Downloaded
+                    ? $"✓ {effective.Message}"
+                    : "✓ kticket CLI is installed.";
             }
             else
             {
-                _lblCliStatus.ForeColor = Color.FromArgb(180, 83, 9);
-                _lblCliStatus.Text = "⚠️ Not yet installed in shared suite bin folder. Click 'Register / Update CLI in PATH'.";
+                _lblCliStatus.ForeColor = Color.FromArgb(108, 117, 125);
+                _lblCliStatus.Text = "Not installed. Click 'Install CLI' to download kticket.exe from GitHub Releases.";
             }
+
+            if (pathOk)
+            {
+                _lblCliPathRegStatus.ForeColor = Color.FromArgb(34, 134, 58);
+                _lblCliPathRegStatus.Text = "✓ User PATH: Registered (%LOCALAPPDATA%\\Programs\\Kerkenez\\bin)";
+            }
+            else if (installed)
+            {
+                _lblCliPathRegStatus.ForeColor = Color.FromArgb(180, 83, 9);
+                _lblCliPathRegStatus.Text = "User PATH: Not registered (click 'Add to PATH' to run 'kticket' globally, or use Copy MCP Config for full path).";
+            }
+            else
+            {
+                _lblCliPathRegStatus.ForeColor = Color.FromArgb(108, 117, 125);
+                _lblCliPathRegStatus.Text = "User PATH: Not registered.";
+            }
+        }
+
+        private async void OnInstallCliClicked(object? sender, EventArgs e)
+        {
+            if (_isDownloadingCli) return;
+
+            _isDownloadingCli = true;
+            _btnInstallCli.Enabled = false;
+            _btnAddToPath.Enabled = false;
+            _btnRemoveCli.Enabled = false;
+            _lblCliStatus.ForeColor = Color.FromArgb(0, 102, 204);
+            _lblCliStatus.Text = "Starting CLI download from GitHub Releases...";
+
+            var progress = new Progress<string>(msg =>
+            {
+                if (!this.IsDisposed)
+                {
+                    _lblCliStatus.ForeColor = Color.FromArgb(0, 102, 204);
+                    _lblCliStatus.Text = msg;
+                }
+            });
+
+            try
+            {
+                var res = await CliInstallerService.DownloadAndInstallCliAsync(progress);
+                if (this.IsDisposed) return;
+
+                if (res.Success)
+                {
+                    LogService.Success("CLI", res.Message);
+                    _lblSaveToast.Text = $"✓ {res.Message}";
+                }
+                else
+                {
+                    LogService.Warn("CLI", res.Message);
+                    _lblSaveToast.Text = $"⚠️ {res.Message}";
+                }
+
+                UpdateCliStatus(res);
+            }
+            finally
+            {
+                _isDownloadingCli = false;
+                if (!this.IsDisposed)
+                {
+                    UpdateCliStatus();
+                }
+            }
+        }
+
+        private void OnAddCliToPathClicked(object? sender, EventArgs e)
+        {
+            var confirm = MessageBox.Show(
+                this,
+                $"Add the Kerkenez CLI folder to your Windows User PATH?\n\nFolder:\n{CliInstallerService.CliInstallDirectory}\n\nThis lets you run 'kticket' from any terminal. Open terminals may need to be restarted.",
+                "Add kticket to User PATH",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            if (confirm != DialogResult.Yes) return;
+
+            var res = CliInstallerService.AddToUserPath();
+            if (res.Success)
+            {
+                LogService.Success("CLI", res.Message);
+                _lblSaveToast.Text = $"✓ {res.Message}";
+            }
+            else
+            {
+                LogService.Error("CLI", res.Message);
+                _lblSaveToast.Text = $"⚠️ {res.Message}";
+            }
+
+            UpdateCliStatus(res);
+        }
+
+        private void OnRemoveCliClicked(object? sender, EventArgs e)
+        {
+            var confirm = MessageBox.Show(
+                this,
+                $"Remove the kticket CLI from this machine?\n\nThis deletes kticket files from:\n{CliInstallerService.CliInstallDirectory}\nand removes that folder from User PATH if no other Kerkenez CLIs remain.",
+                "Remove kticket CLI",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+
+            if (confirm != DialogResult.Yes) return;
+
+            var res = CliInstallerService.RemoveCli();
+            if (res.Success)
+            {
+                LogService.Info("CLI", res.Message);
+                _lblSaveToast.Text = $"✓ {res.Message}";
+            }
+            else
+            {
+                LogService.Warn("CLI", res.Message);
+                _lblSaveToast.Text = $"⚠️ {res.Message}";
+            }
+
+            UpdateCliStatus(res);
         }
 
         private void UpdateScalePreview()
@@ -1336,10 +1988,41 @@ kticket register"
             s.AutoBackupOnExit = _chkAutoBackupOnExit.Checked;
             s.MaxBackupsToRetain = (int)_numMaxBackups.Value;
 
+            // Cold Archives
+            s.ColdArchiveEnabled = _chkColdArchiveEnabled.Checked;
+            s.ColdArchiveAfterDays = (int)_numColdArchiveDays.Value;
+            s.ColdArchiveMaxShardSizeMb = (int)_numColdArchiveMaxShardMb.Value;
+            if (!string.IsNullOrWhiteSpace(_txtColdArchiveDir.Text))
+            {
+                s.ColdArchiveDirectory = _txtColdArchiveDir.Text.Trim();
+            }
+
+            // Sync
+            s.Sync ??= new SyncSettings();
+            s.Sync.Enabled = _chkSyncEnabled.Checked;
+            s.Sync.ServerBaseUrl = _txtSyncUrl.Text.Trim();
+            s.Sync.RemoteAccountId = _txtSyncRemoteAccount.Text.Trim().ToLowerInvariant();
+            s.Sync.AuthMode = _cboSyncAuthMode.SelectedItem?.ToString() ?? "bearer";
+            s.Sync.AllowInsecureTls = _chkSyncAllowInsecureTls.Checked;
+            s.Sync.PinnedServerCertSha256 = _txtSyncCertPin.Text.Trim();
+            s.Sync.AutoSyncIntervalSeconds = (int)_numSyncIntervalSec.Value;
+            s.Sync.SyncAttachments = _chkSyncAttachments.Checked;
+
+            AccountSecretStore.SaveSecrets(AccountService.ActiveAccountId, new AccountSecrets
+            {
+                SyncBearerToken = _txtSyncToken.Text,
+                CustomAuthHeaderName = _txtSyncHeaderName.Text.Trim(),
+                CustomAuthHeaderValue = _txtSyncHeaderValue.Text
+            });
+
+            _dbService.RecordSyncOutbox = s.Sync.Enabled;
+            _dbService.LocalDeviceId = string.IsNullOrWhiteSpace(s.Sync.DeviceId) ? "local" : s.Sync.DeviceId;
+
             bool ok = _configService.SaveConfig(s);
             if (ok)
             {
-                _lblSaveToast.Text = "✓ Configuration saved to %APPDATA%\\Kerkenez\\ticket\\config.json!";
+                _lblSaveToast.Text = $"✓ Configuration saved ({AccountService.ActiveAccountId})!";
+                RefreshSyncStatusLabel();
                 SettingsSaved?.Invoke();
             }
         }
@@ -1501,6 +2184,213 @@ kticket register"
                 Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
             }
             catch { }
+        }
+
+        private void LoadColdArchivesList()
+        {
+            if (_lvColdArchives == null) return;
+            _lvColdArchives.Items.Clear();
+            var items = _dbService.GetAllArchivedTicketIndices();
+            foreach (var item in items)
+            {
+                var lvi = new ListViewItem(item.Id);
+                lvi.SubItems.Add(item.App);
+                lvi.SubItems.Add(item.Status.ToDisplayName());
+                lvi.SubItems.Add(item.Title);
+                lvi.SubItems.Add(item.ArchiveFile);
+                lvi.Tag = item;
+                _lvColdArchives.Items.Add(lvi);
+            }
+            _lblColdArchiveStatus.Text = $"Indexed cold-archived tickets: {items.Count}";
+        }
+
+        private void OnRunColdArchiveNowClicked(object? sender, EventArgs e)
+        {
+            var svc = new ColdArchiveService(_dbService, _configService);
+            var res = svc.RunColdArchive((int)_numColdArchiveDays.Value, (int)_numColdArchiveMaxShardMb.Value);
+            _lblColdArchiveStatus.ForeColor = Color.FromArgb(40, 167, 69);
+            _lblColdArchiveStatus.Text = res.Message;
+            LogService.Info("ColdArchive", res.Message);
+            LoadColdArchivesList();
+            TicketsRestored?.Invoke();
+        }
+
+        private async void OnRestoreColdArchiveSelectedClicked(object? sender, EventArgs e)
+        {
+            if (_lvColdArchives.SelectedItems.Count == 0)
+            {
+                MessageBox.Show(this, "Select an archived ticket to restore.", "No Selection", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (_lvColdArchives.SelectedItems[0].Tag is not ArchivedTicketIndex idx) return;
+
+            _btnRestoreColdArchive.Enabled = false;
+            try
+            {
+                var svc = new ColdArchiveService(_dbService, _configService);
+                var syncSvc = !string.IsNullOrWhiteSpace(_txtSyncUrl.Text) ? new SyncService(_dbService, _configService) : null;
+                var res = await svc.RestoreArchivedTicketAsync(idx.Id, syncSvc);
+                _lblColdArchiveStatus.ForeColor = res.Success ? Color.FromArgb(40, 167, 69) : Color.FromArgb(200, 35, 51);
+                _lblColdArchiveStatus.Text = res.Message;
+                if (res.Success)
+                {
+                    LoadColdArchivesList();
+                    TicketsRestored?.Invoke();
+                }
+            }
+            finally
+            {
+                if (!this.IsDisposed) _btnRestoreColdArchive.Enabled = true;
+            }
+        }
+
+        private void RefreshSyncStatusLabel()
+        {
+            if (_lblSyncStatus == null) return;
+            int pending = _dbService.GetPendingOutboxCount();
+            string? lastAt = _dbService.GetSyncState("last_sync_at");
+            string? lastErr = _dbService.GetSyncState("last_sync_error");
+            if (!string.IsNullOrWhiteSpace(lastErr))
+            {
+                _lblSyncStatus.ForeColor = Color.FromArgb(200, 35, 51);
+                _lblSyncStatus.Text = $"⚠️ Pending: {pending} • Last error: {lastErr}";
+            }
+            else if (!string.IsNullOrWhiteSpace(lastAt))
+            {
+                _lblSyncStatus.ForeColor = Color.FromArgb(34, 134, 58);
+                _lblSyncStatus.Text = $"✓ Pending: {pending} • Last synced: {lastAt}";
+            }
+            else
+            {
+                _lblSyncStatus.ForeColor = Color.FromArgb(90, 96, 108);
+                _lblSyncStatus.Text = $"Pending outbox changes: {pending}";
+            }
+        }
+
+        private async void OnTestSyncConnectionClicked(object? sender, EventArgs e)
+        {
+            SaveSettings();
+            _btnSyncTest.Enabled = false;
+            _lblSyncStatus.ForeColor = Color.FromArgb(0, 102, 204);
+            _lblSyncStatus.Text = "Testing connection to sync hub...";
+            try
+            {
+                var svc = new SyncService(_dbService, _configService);
+                var (ok, _, _, msg) = await svc.TestConnectionAsync();
+                if (this.IsDisposed) return;
+                _lblSyncStatus.ForeColor = ok ? Color.FromArgb(34, 134, 58) : Color.FromArgb(200, 35, 51);
+                _lblSyncStatus.Text = ok ? $"✓ {msg}" : $"⚠️ {msg}";
+            }
+            finally
+            {
+                if (!this.IsDisposed) _btnSyncTest.Enabled = true;
+            }
+        }
+
+        private async void OnSyncNowClicked(object? sender, EventArgs e)
+        {
+            SaveSettings();
+            _btnSyncNow.Enabled = false;
+            _lblSyncStatus.ForeColor = Color.FromArgb(0, 102, 204);
+            _lblSyncStatus.Text = "Synchronizing changes...";
+            try
+            {
+                var svc = new SyncService(_dbService, _configService);
+                var res = await svc.SyncNowAsync(ignoreEnabledFlag: true);
+                if (this.IsDisposed) return;
+                _lblSyncStatus.ForeColor = res.Success ? Color.FromArgb(34, 134, 58) : Color.FromArgb(200, 35, 51);
+                _lblSyncStatus.Text = res.Success ? $"✓ {res.Message}" : $"⚠️ {res.Message}";
+                if (res.Success && res.PulledCount > 0)
+                {
+                    SyncCompleted?.Invoke();
+                }
+            }
+            finally
+            {
+                if (!this.IsDisposed) _btnSyncNow.Enabled = true;
+            }
+        }
+
+        private void LoadAccountsList()
+        {
+            if (_lvAccounts == null) return;
+            _lvAccounts.Items.Clear();
+            string activeId = AccountService.ActiveAccountId;
+            foreach (var acc in AccountService.ListAccounts())
+            {
+                var lvi = new ListViewItem(acc.Id);
+                lvi.SubItems.Add(string.Equals(acc.Id, activeId, StringComparison.OrdinalIgnoreCase) ? "✓ Active" : "");
+                lvi.SubItems.Add(acc.Name);
+                lvi.SubItems.Add(AccountService.GetAccountFolder(acc.Id));
+                lvi.Tag = acc;
+                _lvAccounts.Items.Add(lvi);
+            }
+            _lblAccountStatus.Text = $"Active account: {activeId}";
+        }
+
+        private void OnSwitchAccountClicked(object? sender, EventArgs e)
+        {
+            if (_lvAccounts.SelectedItems.Count == 0 || _lvAccounts.SelectedItems[0].Tag is not AccountProfile acc)
+            {
+                MessageBox.Show(this, "Please select an account to switch to.", "No Selection", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            AccountSwitched?.Invoke(acc.Id);
+            LoadAccountsList();
+        }
+
+        private void OnCreateAccountClicked(object? sender, EventArgs e)
+        {
+            try
+            {
+                var created = AccountService.CreateAccount(
+                    _txtNewAccountId.Text,
+                    _txtNewAccountName.Text,
+                    _txtNewAccountPrefix.Text,
+                    setActive: false);
+                _txtNewAccountId.Text = "";
+                _txtNewAccountName.Text = "";
+                _lblAccountStatus.ForeColor = Color.FromArgb(34, 134, 58);
+                _lblAccountStatus.Text = $"✓ Created account '{created.Id}'.";
+                AccountSwitched?.Invoke(created.Id);
+                LoadAccountsList();
+            }
+            catch (Exception ex)
+            {
+                _lblAccountStatus.ForeColor = Color.FromArgb(200, 35, 51);
+                _lblAccountStatus.Text = $"⚠️ {ex.Message}";
+            }
+        }
+
+        private void OnDeleteAccountClicked(object? sender, EventArgs e)
+        {
+            if (_lvAccounts.SelectedItems.Count == 0 || _lvAccounts.SelectedItems[0].Tag is not AccountProfile acc)
+            {
+                return;
+            }
+            if (string.Equals(acc.Id, "default", StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(this, "The 'default' account cannot be deleted.", "Cannot Delete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var confirm = MessageBox.Show(
+                this,
+                $"Delete account '{acc.Id}' ({acc.Name}) and ALL of its local tickets, backups, and cold archives?",
+                "Delete Account",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (confirm != DialogResult.Yes) return;
+
+            bool wasActive = string.Equals(acc.Id, AccountService.ActiveAccountId, StringComparison.OrdinalIgnoreCase);
+            AccountService.DeleteAccount(acc.Id, deleteData: true);
+            AccountSecretStore.DeleteSecrets(acc.Id);
+            if (wasActive)
+            {
+                AccountSwitched?.Invoke("default");
+            }
+            LoadAccountsList();
         }
     }
 }

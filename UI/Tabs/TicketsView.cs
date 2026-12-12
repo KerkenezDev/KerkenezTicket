@@ -29,6 +29,7 @@ namespace KerkenezTicket.UI.Tabs
 
         // Filter State
         private TicketStatus? _selectedStatusFilter = null;
+        private bool _showArchivedFilter = false;
         private string _selectedAppFilter = "all";
         private string _selectedTypeFilter = "all";
 
@@ -128,6 +129,7 @@ namespace KerkenezTicket.UI.Tabs
         private Button _btnActionTodo = null!;
         private Button _btnActionBacklog = null!;
         private Button _btnActionKill = null!;
+        private Button _btnActionRestoreArchive = null!;
         private Button _btnActionExport = null!;
         private Button _btnActionEdit = null!;
         private Button _btnActionDelete = null!;
@@ -176,10 +178,13 @@ namespace KerkenezTicket.UI.Tabs
         // Inline Edit State
         private enum MarkdownEditMode { Write, Preview, Split }
         private bool _isEditingInline = false;
+        private bool _isEditingDraft = false;
+        private bool _isPopulatingEditControls = false;
         private MarkdownEditMode _descEditMode = MarkdownEditMode.Write;
         private bool _notesPreviewActive = false;
         private TicketItem? _editingBaselineTicket;
         private bool _suppressSelectionPrompt = false;
+        private readonly System.Windows.Forms.Timer _draftAutoSaveTimer;
 
         // Card 4: Attachments
         private Panel _cardAttachments = null!;
@@ -191,6 +196,7 @@ namespace KerkenezTicket.UI.Tabs
 
         private TicketItem? _currentTicket;
         private List<TicketItem> _loadedTickets = new List<TicketItem>();
+        private Dictionary<string, ArchivedTicketIndex> _archivedIndexCache = new Dictionary<string, ArchivedTicketIndex>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, string> _appDisplayNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, Color> _appColorCache = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase);
 
@@ -217,6 +223,13 @@ namespace KerkenezTicket.UI.Tabs
             {
                 _previewDebounceTimer.Stop();
                 RefreshEditMarkdownPreviews();
+            };
+
+            _draftAutoSaveTimer = new System.Windows.Forms.Timer { Interval = 600 };
+            _draftAutoSaveTimer.Tick += (s, e) =>
+            {
+                _draftAutoSaveTimer.Stop();
+                FlushDraftAutoSave();
             };
 
             InitializeComponent();
@@ -328,18 +341,20 @@ namespace KerkenezTicket.UI.Tabs
 
             // Status Filter Dropdown
             var lblStatus = new Label { Text = "Status:", AutoSize = true, Margin = new Padding(0, 6, 4, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(70, 75, 85) };
-            _cboStatusFilter = new ComboBox { Width = 138, Height = 28, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F), Margin = new Padding(0, 1, 14, 0) };
-            _cboStatusFilter.Items.AddRange(new object[] { "All Statuses", "Backlog", "To Do", "Doing", "Done", "Killed" });
+            _cboStatusFilter = new ComboBox { Width = 148, Height = 28, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F), Margin = new Padding(0, 1, 14, 0) };
+            _cboStatusFilter.Items.AddRange(new object[] { "All Statuses", "Draft", "Backlog", "To Do", "Doing", "Done", "Killed", "Archived (Cold)" });
             _cboStatusFilter.SelectedIndex = 0;
             _cboStatusFilter.SelectedIndexChanged += (s, e) =>
             {
+                _showArchivedFilter = (_cboStatusFilter.SelectedIndex == 7);
                 _selectedStatusFilter = _cboStatusFilter.SelectedIndex switch
                 {
-                    1 => TicketStatus.Backlog,
-                    2 => TicketStatus.Todo,
-                    3 => TicketStatus.Doing,
-                    4 => TicketStatus.Done,
-                    5 => TicketStatus.Killed,
+                    1 => TicketStatus.Draft,
+                    2 => TicketStatus.Backlog,
+                    3 => TicketStatus.Todo,
+                    4 => TicketStatus.Doing,
+                    5 => TicketStatus.Done,
+                    6 => TicketStatus.Killed,
                     _ => null
                 };
                 LogService.Info("Tickets", $"Filtered status: {_cboStatusFilter.SelectedItem}");
@@ -497,6 +512,13 @@ namespace KerkenezTicket.UI.Tabs
             _lvTickets.Columns.Add("Title", 220);
             _lvTickets.Columns.Add("Updated", 75);
             _lvTickets.SelectedIndexChanged += OnTicketSelectionChanged;
+            _lvTickets.DoubleClick += (s, e) =>
+            {
+                if (_currentTicket != null && _currentTicket.Status == TicketStatus.Draft && !_isEditingInline)
+                {
+                    EnterInlineEditMode(isDraft: true);
+                }
+            };
             _lvTickets.ColumnWidthChanged += OnLvTicketsColumnWidthChanged;
             _lvTickets.ColumnClick += OnTicketColumnClick;
             _lvTickets.KeyDown += (s, e) =>
@@ -739,6 +761,8 @@ namespace KerkenezTicket.UI.Tabs
             _btnActionTodo = CreateActionButton("↩  Move to Todo", Color.FromArgb(70, 130, 180), (s, e) => ChangeStatus(TicketStatus.Todo));
             _btnActionBacklog = CreateActionButton("📋  Move to Backlog", Color.FromArgb(114, 9, 183), (s, e) => ChangeStatus(TicketStatus.Backlog));
             _btnActionKill = CreateActionButton("✕  Kill Ticket", Color.FromArgb(108, 117, 125), (s, e) => ChangeStatus(TicketStatus.Killed));
+            _btnActionRestoreArchive = CreateActionButton("📦  Restore from Archive", Color.FromArgb(0, 102, 204), (s, e) => OnRestoreArchivedTicketClicked());
+            _btnActionRestoreArchive.Visible = false;
 
             _btnActionExport = CreateOutlineButton("📤 Export...", (s, e) => OnExportSingleTicketClicked());
             _btnActionEdit = CreateOutlineButton("✏️ Edit", (s, e) => OnEditClicked());
@@ -750,6 +774,7 @@ namespace KerkenezTicket.UI.Tabs
             _pnlActionButtons.Controls.Add(_btnActionTodo);
             _pnlActionButtons.Controls.Add(_btnActionBacklog);
             _pnlActionButtons.Controls.Add(_btnActionKill);
+            _pnlActionButtons.Controls.Add(_btnActionRestoreArchive);
             _pnlActionButtons.Controls.Add(_btnActionExport);
             _pnlActionButtons.Controls.Add(_btnActionEdit);
             _pnlActionButtons.Controls.Add(_btnActionDelete);
@@ -789,6 +814,7 @@ namespace KerkenezTicket.UI.Tabs
 
             var lblEditTitle = new Label { Text = "Title *", Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = Color.FromArgb(55, 65, 81), AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
             _txtEditTitle = new TextBox { Width = 540, Font = new Font("Segoe UI", 11F, FontStyle.Bold), Margin = new Padding(0, 0, 0, 10) };
+            _txtEditTitle.TextChanged += (s, e) => ScheduleDraftAutoSave();
 
             var rowEditMeta = new FlowLayoutPanel
             {
@@ -801,6 +827,10 @@ namespace KerkenezTicket.UI.Tabs
             _cboEditType = new ComboBox { Width = 130, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F) };
             _cboEditPriority = new ComboBox { Width = 110, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F) };
             _cboEditStatus = new ComboBox { Width = 115, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9F) };
+            _cboEditApp.SelectedIndexChanged += (s, e) => ScheduleDraftAutoSave();
+            _cboEditType.SelectedIndexChanged += (s, e) => ScheduleDraftAutoSave();
+            _cboEditPriority.SelectedIndexChanged += (s, e) => ScheduleDraftAutoSave();
+            _cboEditStatus.SelectedIndexChanged += (s, e) => ScheduleDraftAutoSave();
             rowEditMeta.Controls.Add(CreateInlineEditField("App", _cboEditApp));
             rowEditMeta.Controls.Add(CreateInlineEditField("Type", _cboEditType));
             rowEditMeta.Controls.Add(CreateInlineEditField("Priority", _cboEditPriority));
@@ -808,6 +838,7 @@ namespace KerkenezTicket.UI.Tabs
 
             var lblEditTags = new Label { Text = "Tags (comma-separated)", Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = Color.FromArgb(55, 65, 81), AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
             _txtEditTags = new TextBox { Width = 540, Font = new Font("Segoe UI", 9F), PlaceholderText = "e.g. auth, sync, regression", Margin = new Padding(0, 0, 0, 2) };
+            _txtEditTags.TextChanged += (s, e) => ScheduleDraftAutoSave();
 
             _pnlEditHeaderArea.Controls.Add(lblEditTitle);
             _pnlEditHeaderArea.Controls.Add(_txtEditTitle);
@@ -911,6 +942,7 @@ namespace KerkenezTicket.UI.Tabs
                     _previewDebounceTimer.Stop();
                     _previewDebounceTimer.Start();
                 }
+                ScheduleDraftAutoSave();
             };
 
             _pnlDescPreviewBox = CreateMarkdownHostPanel();
@@ -1002,6 +1034,7 @@ namespace KerkenezTicket.UI.Tabs
                     _previewDebounceTimer.Stop();
                     _previewDebounceTimer.Start();
                 }
+                ScheduleDraftAutoSave();
             };
 
             _pnlNotesPreviewBox = CreateMarkdownHostPanel();
@@ -1968,7 +2001,33 @@ namespace KerkenezTicket.UI.Tabs
             }
             EnsureAppStripImages();
 
-            _loadedTickets = _dbService.GetFilteredTickets(app, type, _selectedStatusFilter, search);
+            _archivedIndexCache.Clear();
+            if (_showArchivedFilter)
+            {
+                var archivedItems = _dbService.GetAllArchivedTicketIndices(app, search);
+                _loadedTickets = new List<TicketItem>(archivedItems.Count);
+                foreach (var idx in archivedItems)
+                {
+                    _archivedIndexCache[idx.Id] = idx;
+                    _loadedTickets.Add(new TicketItem
+                    {
+                        Id = idx.Id,
+                        TicketNumber = idx.TicketNumber,
+                        App = idx.App,
+                        TicketType = idx.TicketType,
+                        Status = idx.Status,
+                        Priority = idx.Priority,
+                        Title = idx.Title,
+                        CreatedAt = idx.CreatedAtUtc,
+                        UpdatedAt = idx.ArchivedAtUtc,
+                        Description = $"(Cold Archived in `{idx.ArchiveFile}` — click **Restore from Archive** to restore full ticket & attachments.)"
+                    });
+                }
+            }
+            else
+            {
+                _loadedTickets = _dbService.GetFilteredTickets(app, type, _selectedStatusFilter, search);
+            }
 
             if (_sortColumn >= 0 && _sortState != SortState.Default)
             {
@@ -2013,12 +2072,14 @@ namespace KerkenezTicket.UI.Tabs
             var groupMap = new Dictionary<string, ListViewGroup>();
             if (string.Equals(grouping, "Status", StringComparison.OrdinalIgnoreCase))
             {
+                groupMap["draft"] = new ListViewGroup("draft", "📝  Drafts");
                 groupMap["doing"] = new ListViewGroup("doing", "🟡  In Progress / Doing");
                 groupMap["todo"] = new ListViewGroup("todo", "🔵  To Do");
                 groupMap["backlog"] = new ListViewGroup("backlog", "🟣  Backlog");
                 groupMap["done"] = new ListViewGroup("done", "🟢  Completed / Done");
                 groupMap["killed"] = new ListViewGroup("killed", "⚫  Killed / Cancelled");
 
+                _lvTickets.Groups.Add(groupMap["draft"]);
                 _lvTickets.Groups.Add(groupMap["doing"]);
                 _lvTickets.Groups.Add(groupMap["todo"]);
                 _lvTickets.Groups.Add(groupMap["backlog"]);
@@ -2164,7 +2225,9 @@ namespace KerkenezTicket.UI.Tabs
             // Update bottom status strip metrics
             var stats = _dbService.GetStatistics(app);
             string statusMsg = $"Showing {_loadedTickets.Count} tickets";
-            string metrics = $"Total: {stats.Total} | Backlog: {stats.Backlog} | Todo: {stats.Todo} | Doing: {stats.Doing} | Done: {stats.Done} | Killed: {stats.Killed}";
+            string metrics = stats.Draft > 0
+                ? $"Total: {stats.Total} | Draft: {stats.Draft} | Backlog: {stats.Backlog} | Todo: {stats.Todo} | Doing: {stats.Doing} | Done: {stats.Done} | Killed: {stats.Killed}"
+                : $"Total: {stats.Total} | Backlog: {stats.Backlog} | Todo: {stats.Todo} | Doing: {stats.Doing} | Done: {stats.Done} | Killed: {stats.Killed}";
             StatusUpdated?.Invoke(statusMsg, metrics);
         }
 
@@ -2278,8 +2341,10 @@ namespace KerkenezTicket.UI.Tabs
         {
             _currentTicket = ticket;
             _isEditingInline = false;
+            _isEditingDraft = false;
             _editingBaselineTicket = null;
             _previewDebounceTimer.Stop();
+            _draftAutoSaveTimer.Stop();
 
             _pnlEditHeaderArea.Visible = false;
             _pnlDescEditArea.Visible = false;
@@ -2348,12 +2413,19 @@ namespace KerkenezTicket.UI.Tabs
             _lblTypeBadge.BackColor = Color.FromArgb(248, 250, 252);
 
             // Action Buttons
+            bool isArchivedStub = _showArchivedFilter && _archivedIndexCache.ContainsKey(ticket.Id);
             _pnlActionButtons.Visible = true;
-            _btnActionDoing.Visible = (ticket.Status != TicketStatus.Doing);
-            _btnActionDone.Visible = (ticket.Status != TicketStatus.Done);
-            _btnActionTodo.Visible = (ticket.Status != TicketStatus.Todo);
-            _btnActionBacklog.Visible = (ticket.Status != TicketStatus.Backlog);
-            _btnActionKill.Visible = (ticket.Status != TicketStatus.Killed);
+            _btnActionDoing.Visible = !isArchivedStub && (ticket.Status != TicketStatus.Doing);
+            _btnActionDone.Visible = !isArchivedStub && (ticket.Status != TicketStatus.Done);
+            _btnActionTodo.Visible = !isArchivedStub && (ticket.Status != TicketStatus.Todo);
+            _btnActionBacklog.Visible = !isArchivedStub && (ticket.Status != TicketStatus.Backlog);
+            _btnActionKill.Visible = !isArchivedStub && (ticket.Status != TicketStatus.Killed);
+            _btnActionRestoreArchive.Visible = isArchivedStub;
+            _btnActionEdit.Visible = !isArchivedStub;
+            _btnActionDelete.Visible = !isArchivedStub;
+            _btnActionExport.Visible = !isArchivedStub;
+            _rowAddNote.Visible = !isArchivedStub;
+            _cardAttachments.Visible = !isArchivedStub;
 
             // Dates & Tags
             string dates = $"Created: {ticket.CreatedAt:yyyy-MM-dd HH:mm} UTC   •   Updated: {ticket.UpdatedAt:yyyy-MM-dd HH:mm} UTC";
@@ -2687,22 +2759,45 @@ namespace KerkenezTicket.UI.Tabs
             string note = _txtNewNote.Text.Trim();
             if (string.IsNullOrWhiteSpace(note)) return;
 
-            string timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm");
-            string entry = $"[{timestamp}]: {note}";
-
-            if (string.IsNullOrWhiteSpace(_currentTicket.Notes))
-            {
-                _currentTicket.Notes = entry;
-            }
-            else
-            {
-                _currentTicket.Notes = entry + "\r\n" + _currentTicket.Notes;
-            }
-
-            _dbService.UpdateTicket(_currentTicket);
+            _dbService.AppendStructuredNote(_currentTicket.Id, note, Environment.UserName);
+            _currentTicket = _dbService.GetTicketById(_currentTicket.Id) ?? _currentTicket;
             LogService.Info("Tickets", $"Added work note to {_currentTicket.FormattedId}.");
             _txtNewNote.Text = "";
             ShowDetail(_currentTicket);
+        }
+
+        private async void OnRestoreArchivedTicketClicked()
+        {
+            if (_currentTicket == null || !_archivedIndexCache.ContainsKey(_currentTicket.Id)) return;
+
+            _btnActionRestoreArchive.Enabled = false;
+            try
+            {
+                var archiveSvc = new ColdArchiveService(_dbService, _configService);
+                var syncSvc = !string.IsNullOrWhiteSpace(_configService.Settings.Sync?.ServerBaseUrl)
+                    ? new SyncService(_dbService, _configService)
+                    : null;
+
+                var res = await archiveSvc.RestoreArchivedTicketAsync(_currentTicket.Id, syncSvc);
+                if (!res.Success)
+                {
+                    MessageBox.Show(this, res.Message, "Archive Restore Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                string restoredId = _currentTicket.Id;
+                LogService.Success("ColdArchive", res.Message);
+                _showArchivedFilter = false;
+                _cboStatusFilter.SelectedIndex = 0;
+                ApplyFilters(new[] { restoredId });
+            }
+            finally
+            {
+                if (!this.IsDisposed)
+                {
+                    _btnActionRestoreArchive.Enabled = true;
+                }
+            }
         }
 
         private void OnEditClicked()
@@ -2714,7 +2809,7 @@ namespace KerkenezTicket.UI.Tabs
                 return;
             }
 
-            EnterInlineEditMode();
+            EnterInlineEditMode(_currentTicket.Status == TicketStatus.Draft);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -3052,8 +3147,12 @@ namespace KerkenezTicket.UI.Tabs
             _pnlDetailTopBar.Visible = _isEditingInline;
             _btnInlineSave.Visible = _isEditingInline;
             _btnInlineCancel.Visible = _isEditingInline;
+            _btnInlineSave.Text = _isEditingDraft ? "💾 Save Ticket" : "💾 Save Changes";
+            _btnInlineCancel.Text = _isEditingDraft ? "Keep Draft" : "Cancel";
             _lblExpandedHint.Text = _currentTicket != null
-                ? $"✏️ Editing {_currentTicket.FormattedId} • Ctrl+S to save"
+                ? (_isEditingDraft
+                    ? $"📝 Drafting {_currentTicket.FormattedId} (auto-saved) • Ctrl+S to save"
+                    : $"✏️ Editing {_currentTicket.FormattedId} • Ctrl+S to save")
                 : "✏️ Editing ticket • Ctrl+S to save";
             _lblExpandedHint.Visible = _isEditingInline;
 
@@ -3083,7 +3182,168 @@ namespace KerkenezTicket.UI.Tabs
             }
         }
 
-        private void EnterInlineEditMode()
+        public void StartNewDraftTicket()
+        {
+            if (_isEditingInline)
+            {
+                if (_isEditingDraft)
+                {
+                    FlushDraftAutoSave();
+                    _draftAutoSaveTimer.Stop();
+                    _previewDebounceTimer.Stop();
+                    _isEditingInline = false;
+                    _isEditingDraft = false;
+                    _editingBaselineTicket = null;
+                }
+                else if (!CancelInlineEdit())
+                {
+                    return;
+                }
+            }
+
+            string defaultApp = (!_selectedAppFilter.Equals("all", StringComparison.OrdinalIgnoreCase) &&
+                                 !_selectedAppFilter.Equals("all apps", StringComparison.OrdinalIgnoreCase))
+                ? _selectedAppFilter
+                : _configService.Settings.DefaultApp;
+            if (string.IsNullOrWhiteSpace(defaultApp)) defaultApp = "general";
+            defaultApp = defaultApp.Trim().ToLowerInvariant();
+
+            string defaultType = (!_selectedTypeFilter.Equals("all", StringComparison.OrdinalIgnoreCase) &&
+                                  !_selectedTypeFilter.Equals("all types", StringComparison.OrdinalIgnoreCase))
+                ? _selectedTypeFilter
+                : _configService.Settings.DefaultType;
+            if (string.IsNullOrWhiteSpace(defaultType)) defaultType = "Bug";
+
+            var defaultPriority = TicketPriorityExtensions.ParsePriority(_configService.Settings.DefaultPriority);
+
+            var draft = new TicketItem
+            {
+                Title = "New Ticket",
+                App = defaultApp,
+                TicketType = defaultType,
+                Priority = defaultPriority,
+                Status = TicketStatus.Draft,
+                Description = "",
+                Notes = ""
+            };
+
+            _dbService.EnsureAppCategoryExists(defaultApp);
+            _configService.SyncKnownApps(new[] { defaultApp });
+            var created = _dbService.AddTicket(draft);
+            LogService.Info("Tickets", $"Created draft ticket {created.FormattedId} ({created.App}/{created.TicketType}).");
+
+            // Ensure active filters do not hide the newly created draft
+            if (_selectedStatusFilter != null && _selectedStatusFilter != TicketStatus.Draft)
+            {
+                _selectedStatusFilter = null;
+                _cboStatusFilter.SelectedIndex = 0;
+            }
+            if (!string.IsNullOrWhiteSpace(_txtSearch.Text))
+            {
+                _txtSearch.Text = "";
+            }
+
+            PopulateDropdowns();
+            ApplyFilters(new[] { created.Id });
+
+            if (!_pnlDetailContainer.Visible || _pnlBatchScroll.Visible)
+            {
+                _pnlBatchScroll.Visible = false;
+                _pnlDetailContainer.Visible = true;
+                SyncDetailContainerBounds();
+                _pnlDetailContainer.BringToFront();
+            }
+
+            EnterInlineEditMode(isDraft: true);
+
+            if (!_isDetailExpanded)
+            {
+                if (_split != null && _split.Width > 200 && this.IsHandleCreated)
+                {
+                    StartExpandAnimation(true);
+                }
+                else
+                {
+                    ApplyDetailExpandStateImmediate(true);
+                }
+            }
+
+            _txtEditTitle.Focus();
+            _txtEditTitle.SelectAll();
+        }
+
+        public void FlushPendingDraft()
+        {
+            if (_isEditingInline && _isEditingDraft)
+            {
+                _draftAutoSaveTimer.Stop();
+                FlushDraftAutoSave();
+            }
+        }
+
+        private void ScheduleDraftAutoSave()
+        {
+            if (!_isEditingInline || !_isEditingDraft || _isPopulatingEditControls) return;
+            _draftAutoSaveTimer.Stop();
+            _draftAutoSaveTimer.Start();
+        }
+
+        private void FlushDraftAutoSave()
+        {
+            if (!_isEditingInline || !_isEditingDraft || _currentTicket == null || _isPopulatingEditControls) return;
+
+            string title = _txtEditTitle.Text.Trim();
+            if (string.IsNullOrWhiteSpace(title)) title = "New Ticket";
+
+            string editApp = _cboEditApp.SelectedItem?.ToString() ?? "general";
+            if (string.IsNullOrWhiteSpace(editApp)) editApp = "general";
+            editApp = editApp.Trim().ToLowerInvariant();
+
+            _currentTicket.Title = title;
+            _currentTicket.App = editApp;
+            _currentTicket.TicketType = _cboEditType.SelectedItem?.ToString() ?? "Bug";
+            _currentTicket.Priority = TicketPriorityExtensions.ParsePriority(_cboEditPriority.SelectedItem?.ToString());
+            _currentTicket.Status = TicketStatus.Draft;
+            _currentTicket.Description = _txtEditDescription.Text.Trim();
+            _currentTicket.Notes = _txtEditNotes.Text.Trim();
+            _currentTicket.Tags = _txtEditTags.Text
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.Trim())
+                .Where(t => !string.IsNullOrEmpty(t))
+                .ToList();
+
+            _dbService.EnsureAppCategoryExists(editApp);
+            _configService.SyncKnownApps(new[] { editApp });
+            _dbService.UpdateTicket(_currentTicket);
+
+            UpdateListViewRowInPlace(_currentTicket);
+        }
+
+        private void UpdateListViewRowInPlace(TicketItem ticket)
+        {
+            if (_lvTickets == null || _lvTickets.IsDisposed) return;
+
+            foreach (ListViewItem lvi in _lvTickets.Items)
+            {
+                if (lvi.Tag is TicketItem rowTicket && string.Equals(rowTicket.Id, ticket.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    lvi.Tag = ticket;
+                    if (lvi.SubItems.Count >= 6)
+                    {
+                        lvi.SubItems[1].Text = ticket.Priority.ToDisplayName();
+                        lvi.SubItems[1].ForeColor = ticket.Priority.GetBadgeColor();
+                        lvi.SubItems[2].Text = GetAppDisplayName(ticket.App);
+                        lvi.SubItems[3].Text = ticket.TicketType;
+                        lvi.SubItems[3].ForeColor = TicketTypeHelper.GetTypeColor(ticket.TicketType);
+                        lvi.SubItems[4].Text = ticket.AttachmentCount > 0 ? $"📎 {ticket.Title}" : ticket.Title;
+                        lvi.SubItems[5].Text = ticket.UpdatedAt.ToString("MM-dd HH:mm");
+                    }
+                    break;
+                }
+            }
+        }
+
+        private void EnterInlineEditMode(bool isDraft = false)
         {
             if (_currentTicket == null) return;
 
@@ -3096,43 +3356,55 @@ namespace KerkenezTicket.UI.Tabs
 
             _editingBaselineTicket = _currentTicket.Clone();
             _isEditingInline = true;
+            _isEditingDraft = isDraft || _currentTicket.Status == TicketStatus.Draft;
+            _draftAutoSaveTimer.Stop();
 
-            // Populate edit controls
-            _txtEditTitle.Text = _currentTicket.Title;
-            _txtEditTags.Text = _currentTicket.TagsSummary;
-            _txtEditDescription.Text = NormalizeLineEndingsForTextBox(_currentTicket.Description);
-            _txtEditNotes.Text = NormalizeLineEndingsForTextBox(_currentTicket.Notes);
-
-            _cboEditApp.Items.Clear();
-            var dbApps = _dbService.GetAllAppNames();
-            var allApps = dbApps.Union(_configService.Settings.KnownApps, StringComparer.OrdinalIgnoreCase)
-                .Where(x => !string.IsNullOrWhiteSpace(x))
-                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            foreach (var app in allApps) _cboEditApp.Items.Add(app);
-            if (!string.IsNullOrWhiteSpace(_currentTicket.App) && !_cboEditApp.Items.Contains(_currentTicket.App))
+            _isPopulatingEditControls = true;
+            try
             {
-                _cboEditApp.Items.Add(_currentTicket.App);
-            }
-            _cboEditApp.SelectedItem = _currentTicket.App;
-            if (_cboEditApp.SelectedIndex < 0 && _cboEditApp.Items.Count > 0) _cboEditApp.SelectedIndex = 0;
+                // Populate edit controls
+                _txtEditTitle.Text = _currentTicket.Title;
+                _txtEditTags.Text = _currentTicket.TagsSummary;
+                _txtEditDescription.Text = NormalizeLineEndingsForTextBox(_currentTicket.Description);
+                _txtEditNotes.Text = NormalizeLineEndingsForTextBox(_currentTicket.Notes);
 
-            _cboEditType.Items.Clear();
-            foreach (var t in _configService.Settings.KnownTypes) _cboEditType.Items.Add(t);
-            if (!string.IsNullOrWhiteSpace(_currentTicket.TicketType) && !_cboEditType.Items.Contains(_currentTicket.TicketType))
+                _cboEditApp.Items.Clear();
+                var dbApps = _dbService.GetAllAppNames();
+                var allApps = dbApps.Union(_configService.Settings.KnownApps, StringComparer.OrdinalIgnoreCase)
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                foreach (var app in allApps) _cboEditApp.Items.Add(app);
+                if (!string.IsNullOrWhiteSpace(_currentTicket.App) && !_cboEditApp.Items.Contains(_currentTicket.App))
+                {
+                    _cboEditApp.Items.Add(_currentTicket.App);
+                }
+                _cboEditApp.SelectedItem = _currentTicket.App;
+                if (_cboEditApp.SelectedIndex < 0 && _cboEditApp.Items.Count > 0) _cboEditApp.SelectedIndex = 0;
+
+                _cboEditType.Items.Clear();
+                foreach (var t in _configService.Settings.KnownTypes) _cboEditType.Items.Add(t);
+                if (!string.IsNullOrWhiteSpace(_currentTicket.TicketType) && !_cboEditType.Items.Contains(_currentTicket.TicketType))
+                {
+                    _cboEditType.Items.Add(_currentTicket.TicketType);
+                }
+                _cboEditType.SelectedItem = _currentTicket.TicketType;
+                if (_cboEditType.SelectedIndex < 0 && _cboEditType.Items.Count > 0) _cboEditType.SelectedIndex = 0;
+
+                _cboEditPriority.Items.Clear();
+                _cboEditPriority.Items.AddRange(new object[] { "Low", "Medium", "High", "Urgent" });
+                _cboEditPriority.SelectedItem = _currentTicket.Priority.ToDisplayName();
+
+                _cboEditStatus.Items.Clear();
+                _cboEditStatus.Items.AddRange(new object[] { "Draft", "Backlog", "To Do", "Doing", "Done", "Killed" });
+                _cboEditStatus.SelectedItem = _isEditingDraft
+                    ? "To Do"
+                    : _currentTicket.Status.ToDisplayName();
+            }
+            finally
             {
-                _cboEditType.Items.Add(_currentTicket.TicketType);
+                _isPopulatingEditControls = false;
             }
-            _cboEditType.SelectedItem = _currentTicket.TicketType;
-            if (_cboEditType.SelectedIndex < 0 && _cboEditType.Items.Count > 0) _cboEditType.SelectedIndex = 0;
-
-            _cboEditPriority.Items.Clear();
-            _cboEditPriority.Items.AddRange(new object[] { "Low", "Medium", "High", "Urgent" });
-            _cboEditPriority.SelectedItem = _currentTicket.Priority.ToDisplayName();
-
-            _cboEditStatus.Items.Clear();
-            _cboEditStatus.Items.AddRange(new object[] { "Backlog", "To Do", "Doing", "Done", "Killed" });
-            _cboEditStatus.SelectedItem = _currentTicket.Status.ToDisplayName();
 
             // Toggle read vs edit panels (keep KT-ID badge visible)
             _lblStatusBadge.Visible = false;
@@ -3161,6 +3433,10 @@ namespace KerkenezTicket.UI.Tabs
             SetDescriptionEditMode(_descEditMode);
             SetNotesPreviewMode(false);
             _txtEditTitle.Focus();
+            if (_isEditingDraft && string.Equals(_txtEditTitle.Text, "New Ticket", StringComparison.Ordinal))
+            {
+                _txtEditTitle.SelectAll();
+            }
         }
 
         private bool HasUnsavedInlineChanges()
@@ -3199,6 +3475,18 @@ namespace KerkenezTicket.UI.Tabs
         {
             if (!_isEditingInline) return true;
 
+            if (_isEditingDraft)
+            {
+                _draftAutoSaveTimer.Stop();
+                FlushDraftAutoSave();
+                _previewDebounceTimer.Stop();
+                _isEditingInline = false;
+                _isEditingDraft = false;
+                _editingBaselineTicket = null;
+                ShowDetail(_currentTicket);
+                return true;
+            }
+
             if (!force && HasUnsavedInlineChanges())
             {
                 var confirm = MessageBox.Show(
@@ -3211,7 +3499,9 @@ namespace KerkenezTicket.UI.Tabs
             }
 
             _previewDebounceTimer.Stop();
+            _draftAutoSaveTimer.Stop();
             _isEditingInline = false;
+            _isEditingDraft = false;
             _editingBaselineTicket = null;
             ShowDetail(_currentTicket);
             return true;
@@ -3221,12 +3511,16 @@ namespace KerkenezTicket.UI.Tabs
         {
             if (!_isEditingInline || _currentTicket == null) return;
 
+            _draftAutoSaveTimer.Stop();
+
             if (string.IsNullOrWhiteSpace(_txtEditTitle.Text))
             {
                 MessageBox.Show(this, "Title cannot be empty.", "Validation Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 _txtEditTitle.Focus();
                 return;
             }
+
+            bool wasDraft = _isEditingDraft;
 
             string editApp = _cboEditApp.SelectedItem?.ToString() ?? "general";
             if (string.IsNullOrWhiteSpace(editApp)) editApp = "general";
@@ -3251,9 +3545,12 @@ namespace KerkenezTicket.UI.Tabs
 
             _previewDebounceTimer.Stop();
             _isEditingInline = false;
+            _isEditingDraft = false;
             _editingBaselineTicket = null;
 
-            LogService.Success("Tickets", $"Updated ticket {_currentTicket.FormattedId}: \"{_currentTicket.Title}\"");
+            LogService.Success("Tickets", wasDraft
+                ? $"Saved ticket {_currentTicket.FormattedId}: \"{_currentTicket.Title}\""
+                : $"Updated ticket {_currentTicket.FormattedId}: \"{_currentTicket.Title}\"");
             string savedId = _currentTicket.Id;
             ApplyFilters(new[] { savedId });
         }

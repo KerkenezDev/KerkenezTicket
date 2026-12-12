@@ -19,19 +19,18 @@ namespace KerkenezTicket.UI
         private SidebarNav _sidebar = null!;
         private Panel _contentPanel = null!;
         private StatusStrip _statusStrip = null!;
+        private ToolStripDropDownButton _ddbAccount = null!;
         private ToolStripStatusLabel _lblStatus = null!;
+        private ToolStripStatusLabel _lblSyncBadge = null!;
         private ToolStripStatusLabel _lblMetrics = null!;
 
+        private System.Windows.Forms.Timer? _syncTimer;
+        private bool _isBackgroundSyncRunning = false;
+
         private TicketsView _ticketsView = null!;
-        private CreateTicketView _createTicketView = null!;
         private AppsView _appsView = null!;
         private SettingsView _settingsView = null!;
         private LogsView _logsView = null!;
-
-        private Panel _pnlCliUpdateBanner = null!;
-        private Label _lblCliUpdateBanner = null!;
-        private Button _btnCliRetry = null!;
-        private Button _btnCliDismiss = null!;
 
         public MainForm(ConfigService? configService = null)
         {
@@ -39,6 +38,7 @@ namespace KerkenezTicket.UI
 
             _configService = configService ?? new ConfigService();
             _dbService = new TicketDatabaseService();
+            ApplyDbSyncFlags();
             _configService.SyncKnownApps(_dbService.GetAllAppNames());
 
             InitializeComponent();
@@ -60,23 +60,6 @@ namespace KerkenezTicket.UI
                     _appsView.ApplySavedSplitterDistance();
                 }));
 
-                // Check and ensure CLI is installed and in PATH silently
-                if (_configService.Settings.CliAutoRegisterPath)
-                {
-                    await Task.Run(() =>
-                    {
-                        try
-                        {
-                            var cliRes = CliInstallerService.EnsureInstalledAndRegisteredDetailed();
-                            if (!this.IsDisposed)
-                            {
-                                this.BeginInvoke(new Action(() => HandleCliInstallResult(cliRes)));
-                            }
-                        }
-                        catch { }
-                    });
-                }
-
                 // First-run: offer to create Desktop & Start Menu shortcuts
                 if (!_configService.Settings.ShortcutsCreated)
                 {
@@ -95,6 +78,28 @@ namespace KerkenezTicket.UI
                     _configService.Settings.ShortcutsCreated = true;
                     _configService.SaveConfig(_configService.Settings);
                 }
+
+                if (_configService.Settings.ColdArchiveEnabled)
+                {
+                    _ = Task.Run(() =>
+                    {
+                        try
+                        {
+                            var res = new ColdArchiveService(_dbService, _configService).RunColdArchive();
+                            if (res.ArchivedCount > 0 && !this.IsDisposed)
+                            {
+                                this.BeginInvoke(new Action(() =>
+                                {
+                                    LogService.Info("ColdArchive", res.Message);
+                                    _ticketsView.RefreshAll();
+                                }));
+                            }
+                        }
+                        catch { }
+                    });
+                }
+
+                ConfigureSyncTimer();
             };
         }
 
@@ -176,12 +181,27 @@ namespace KerkenezTicket.UI
                 Height = 26
             };
 
+            _ddbAccount = new ToolStripDropDownButton
+            {
+                Text = $"👤 {AccountService.GetActiveAccount().Name}",
+                ForeColor = Color.FromArgb(0, 102, 204),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold)
+            };
+            RefreshAccountMenu();
+
             _lblStatus = new ToolStripStatusLabel
             {
-                Text = "Ready | SQLite DB: %APPDATA%\\Kerkenez\\ticket\\tickets.db",
+                Text = "Ready | SQLite DB: %APPDATA%\\Kerkenez\\ticket\\accounts\\default\\tickets.db",
                 Spring = true,
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = Color.FromArgb(50, 50, 50)
+            };
+
+            _lblSyncBadge = new ToolStripStatusLabel
+            {
+                Text = "Sync: Off",
+                TextAlign = ContentAlignment.MiddleRight,
+                ForeColor = Color.FromArgb(108, 117, 125)
             };
 
             _lblMetrics = new ToolStripStatusLabel
@@ -191,7 +211,9 @@ namespace KerkenezTicket.UI
                 ForeColor = Color.FromArgb(80, 80, 80)
             };
 
+            _statusStrip.Items.Add(_ddbAccount);
             _statusStrip.Items.Add(_lblStatus);
+            _statusStrip.Items.Add(_lblSyncBadge);
             _statusStrip.Items.Add(_lblMetrics);
 
             // 2. Tab Views
@@ -201,20 +223,12 @@ namespace KerkenezTicket.UI
                 _lblStatus.Text = msg;
                 _lblMetrics.Text = metrics;
             };
-            _ticketsView.CreateTicketRequested += () => ShowTab(1);
-
-            _createTicketView = new CreateTicketView(_configService, _dbService);
-            _createTicketView.TicketCreated += (created) =>
-            {
-                ShowTab(0);
-                _ticketsView.SelectTicketById(created.Id);
-            };
+            _ticketsView.CreateTicketRequested += TriggerNewTicketInline;
 
             _appsView = new AppsView(_configService, _dbService);
             _appsView.AppsChanged += () =>
             {
                 _ticketsView.RefreshAll();
-                _createTicketView.ResetFormDefaults();
                 _settingsView.LoadSettings();
             };
 
@@ -223,7 +237,6 @@ namespace KerkenezTicket.UI
             {
                 _ticketsView.RefreshAll();
                 _appsView.LoadData();
-                _createTicketView.ResetFormDefaults();
             };
             _settingsView.SettingsSaved += () =>
             {
@@ -232,10 +245,18 @@ namespace KerkenezTicket.UI
                     _sidebar.IsCollapsed = _configService.Settings.CollapseSidebarByDefault;
                 }
 
+                ApplyDbSyncFlags();
+                ConfigureSyncTimer();
                 _ticketsView.RefreshAll();
-                _createTicketView.ResetFormDefaults();
                 _appsView.LoadData();
-                _lblStatus.Text = "Settings saved to %APPDATA%\\Kerkenez\\ticket\\config.json";
+                _lblStatus.Text = $"Settings saved ({AccountService.ActiveAccountId})";
+            };
+            _settingsView.AccountSwitched += SwitchActiveAccount;
+            _settingsView.SyncCompleted += () =>
+            {
+                _ticketsView.RefreshAll();
+                _appsView.LoadData();
+                UpdateSyncBadge();
             };
 
             _logsView = new LogsView();
@@ -248,18 +269,15 @@ namespace KerkenezTicket.UI
             };
 
             _contentPanel.Controls.Add(_ticketsView);
-            _contentPanel.Controls.Add(_createTicketView);
             _contentPanel.Controls.Add(_appsView);
             _contentPanel.Controls.Add(_settingsView);
             _contentPanel.Controls.Add(_logsView);
-
-            InitializeCliUpdateBanner();
-            _contentPanel.Controls.Add(_pnlCliUpdateBanner);
 
             // 4. Left Sidebar Navigation
             _sidebar = new SidebarNav();
             _sidebar.IsCollapsed = _configService.Settings.CollapseSidebarByDefault;
             _sidebar.TabChanged += (s, index) => ShowTab(index);
+            _sidebar.NewTicketClicked += (s, e) => TriggerNewTicketInline();
             _sidebar.CollapsedChanged += (s, isCollapsed) =>
             {
                 _configService.Settings.CollapseSidebarByDefault = isCollapsed;
@@ -314,6 +332,8 @@ namespace KerkenezTicket.UI
                     _configService.Settings.CollapseSidebarByDefault = _sidebar.IsCollapsed;
                     _configService.Settings.SidebarWidth = SidebarNav.ExpandedWidth;
 
+                    _syncTimer?.Stop();
+                    _ticketsView.FlushPendingDraft();
                     _ticketsView.SaveColumnWidths();
                     _appsView.SaveColumnWidths();
                     _settingsView.SaveBackupColumnWidths();
@@ -333,8 +353,20 @@ namespace KerkenezTicket.UI
             ShowTab(0);
         }
 
+        private void TriggerNewTicketInline()
+        {
+            ShowTab(0);
+            _ticketsView.StartNewDraftTicket();
+        }
+
         private void ShowTab(int index)
         {
+            if (index == 1)
+            {
+                TriggerNewTicketInline();
+                return;
+            }
+
             if (index >= 0 && index < 5)
             {
                 _sidebar.SelectedIndex = index;
@@ -345,7 +377,6 @@ namespace KerkenezTicket.UI
             }
 
             _ticketsView.Visible = (index == 0);
-            _createTicketView.Visible = (index == 1);
             _appsView.Visible = (index == 2);
             _settingsView.Visible = (index == 3);
             _logsView.Visible = (index == 4);
@@ -355,11 +386,6 @@ namespace KerkenezTicket.UI
                 _ticketsView.BringToFront();
                 _ticketsView.RefreshAll();
                 _ticketsView.ApplySavedSplitterDistance();
-            }
-            else if (index == 1)
-            {
-                _createTicketView.BringToFront();
-                _createTicketView.ResetFormDefaults();
             }
             else if (index == 2)
             {
@@ -378,121 +404,136 @@ namespace KerkenezTicket.UI
             }
         }
 
-        private void InitializeCliUpdateBanner()
+        private void ApplyDbSyncFlags()
         {
-            _pnlCliUpdateBanner = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 44,
-                BackColor = Color.FromArgb(255, 251, 235),
-                Padding = new Padding(14, 6, 14, 6),
-                Visible = false
-            };
-
-            _pnlCliUpdateBanner.Paint += (s, e) =>
-            {
-                using var accent = new SolidBrush(Color.FromArgb(245, 158, 11));
-                e.Graphics.FillRectangle(accent, 0, 0, 4, _pnlCliUpdateBanner.Height);
-                using var border = new Pen(Color.FromArgb(253, 230, 138), 1);
-                e.Graphics.DrawLine(border, 0, _pnlCliUpdateBanner.Height - 1, _pnlCliUpdateBanner.Width, _pnlCliUpdateBanner.Height - 1);
-            };
-
-            var pnlActions = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Right,
-                AutoSize = true,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                Padding = new Padding(8, 2, 0, 0),
-                Margin = new Padding(0)
-            };
-
-            _btnCliRetry = new Button
-            {
-                Text = "↻ Retry",
-                AutoSize = true,
-                Height = 28,
-                Padding = new Padding(10, 0, 10, 0),
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                BackColor = Color.FromArgb(217, 119, 6),
-                ForeColor = Color.White,
-                Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, 6, 0)
-            };
-            _btnCliRetry.FlatAppearance.BorderSize = 0;
-            _btnCliRetry.Click += async (s, e) => await RetryCliInstallAsync();
-
-            _btnCliDismiss = new Button
-            {
-                Text = "Dismiss",
-                AutoSize = true,
-                Height = 28,
-                Padding = new Padding(8, 0, 8, 0),
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.5F),
-                BackColor = Color.FromArgb(254, 243, 199),
-                ForeColor = Color.FromArgb(146, 64, 14),
-                Cursor = Cursors.Hand,
-                Margin = new Padding(0)
-            };
-            _btnCliDismiss.FlatAppearance.BorderColor = Color.FromArgb(252, 211, 77);
-            _btnCliDismiss.Click += (s, e) => _pnlCliUpdateBanner.Visible = false;
-
-            pnlActions.Controls.Add(_btnCliRetry);
-            pnlActions.Controls.Add(_btnCliDismiss);
-
-            _lblCliUpdateBanner = new Label
-            {
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft,
-                AutoEllipsis = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(146, 64, 14),
-                Text = ""
-            };
-
-            _pnlCliUpdateBanner.Controls.Add(_lblCliUpdateBanner);
-            _pnlCliUpdateBanner.Controls.Add(pnlActions);
+            _dbService.RecordSyncOutbox = _configService.Settings.Sync?.Enabled ?? false;
+            _dbService.LocalDeviceId = string.IsNullOrWhiteSpace(_configService.Settings.Sync?.DeviceId)
+                ? "local"
+                : _configService.Settings.Sync.DeviceId;
         }
 
-        private void HandleCliInstallResult(CliInstallResult result)
+        private void RefreshAccountMenu()
         {
-            if (result.IsLocked || result.LegacyCleanupPending)
+            if (_ddbAccount == null) return;
+            var active = AccountService.GetActiveAccount();
+            _ddbAccount.Text = $"👤 {active.Name}";
+            _ddbAccount.DropDownItems.Clear();
+
+            foreach (var acc in AccountService.ListAccounts())
             {
-                LogService.Warn("CLI", result.Message);
-                _lblCliUpdateBanner.Text = $"⚠️  {result.Message}";
-                _pnlCliUpdateBanner.Visible = true;
+                var item = new ToolStripMenuItem($"{acc.Name} ({acc.Id})")
+                {
+                    Checked = string.Equals(acc.Id, active.Id, StringComparison.OrdinalIgnoreCase),
+                    Tag = acc.Id
+                };
+                item.Click += (s, e) =>
+                {
+                    if (s is ToolStripMenuItem mi && mi.Tag is string id)
+                    {
+                        SwitchActiveAccount(id);
+                    }
+                };
+                _ddbAccount.DropDownItems.Add(item);
+            }
+        }
+
+        private void SwitchActiveAccount(string accountId)
+        {
+            if (string.IsNullOrWhiteSpace(accountId)) return;
+            if (string.Equals(accountId, AccountService.ActiveAccountId, StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshAccountMenu();
+                return;
+            }
+
+            _syncTimer?.Stop();
+            _ticketsView.FlushPendingDraft();
+
+            if (!AccountService.SetActiveAccount(accountId, persist: true))
+            {
+                return;
+            }
+
+            _configService.ReloadForActiveAccount();
+            _dbService.SwitchDatabasePath(ConfigService.DatabaseFilePath);
+            ApplyDbSyncFlags();
+            _configService.SyncKnownApps(_dbService.GetAllAppNames());
+
+            RefreshAccountMenu();
+            _ticketsView.RefreshAll();
+            _appsView.LoadData();
+            _settingsView.LoadSettings();
+            ConfigureSyncTimer();
+
+            LogService.Info("Accounts", $"Switched active account to '{AccountService.ActiveAccountId}'.");
+            _lblStatus.Text = $"Switched to account: {AccountService.GetActiveAccount().Name}";
+        }
+
+        private void UpdateSyncBadge()
+        {
+            if (_lblSyncBadge == null) return;
+            var sync = _configService.Settings.Sync;
+            if (sync == null || !sync.Enabled || string.IsNullOrWhiteSpace(sync.ServerBaseUrl))
+            {
+                _lblSyncBadge.Text = "Sync: Off";
+                _lblSyncBadge.ForeColor = Color.FromArgb(108, 117, 125);
+                return;
+            }
+
+            string? err = _dbService.GetSyncState("last_sync_error");
+            if (!string.IsNullOrWhiteSpace(err))
+            {
+                _lblSyncBadge.Text = "Sync: Error";
+                _lblSyncBadge.ForeColor = Color.FromArgb(200, 35, 51);
             }
             else
             {
-                if (result.Status == CliInstallStatus.Migrated || result.Status == CliInstallStatus.Installed)
-                {
-                    LogService.Success("CLI", result.Message);
-                }
-                _pnlCliUpdateBanner.Visible = false;
+                _lblSyncBadge.Text = $"Sync: {AccountService.ActiveAccountId}";
+                _lblSyncBadge.ForeColor = Color.FromArgb(34, 134, 58);
             }
-
-            _settingsView.UpdateCliStatus(result);
         }
 
-        private async Task RetryCliInstallAsync()
+        private void ConfigureSyncTimer()
         {
-            _btnCliRetry.Enabled = false;
+            UpdateSyncBadge();
+
+            if (_syncTimer == null)
+            {
+                _syncTimer = new System.Windows.Forms.Timer();
+                _syncTimer.Tick += async (s, e) => await RunBackgroundSyncTickAsync();
+            }
+
+            _syncTimer.Stop();
+            var sync = _configService.Settings.Sync;
+            if (sync != null && sync.Enabled && !string.IsNullOrWhiteSpace(sync.ServerBaseUrl) && sync.AutoSyncIntervalSeconds > 0)
+            {
+                _syncTimer.Interval = Math.Clamp(sync.AutoSyncIntervalSeconds, 5, 86400) * 1000;
+                _syncTimer.Start();
+            }
+        }
+
+        private async Task RunBackgroundSyncTickAsync()
+        {
+            if (_isBackgroundSyncRunning || this.IsDisposed) return;
+            _isBackgroundSyncRunning = true;
             try
             {
-                var res = await Task.Run(() => CliInstallerService.EnsureInstalledAndRegisteredDetailed());
+                var svc = new SyncService(_dbService, _configService);
+                var res = await svc.SyncNowAsync();
                 if (!this.IsDisposed)
                 {
-                    HandleCliInstallResult(res);
+                    UpdateSyncBadge();
+                    if (res.Success && res.PulledCount > 0)
+                    {
+                        _ticketsView.RefreshAll();
+                        _appsView.LoadData();
+                    }
                 }
             }
+            catch { }
             finally
             {
-                if (!this.IsDisposed)
-                {
-                    _btnCliRetry.Enabled = true;
-                }
+                _isBackgroundSyncRunning = false;
             }
         }
     }

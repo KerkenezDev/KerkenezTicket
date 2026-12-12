@@ -49,19 +49,48 @@ namespace KerkenezTicket.Models
             _ => Color.FromArgb(245, 245, 245)
         };
 
+        public static bool TryParsePriority(string? value, out TicketPriority priority)
+        {
+            priority = TicketPriority.Medium;
+            if (string.IsNullOrWhiteSpace(value)) return false;
+
+            string normalized = value.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "").Replace("_", "");
+            switch (normalized)
+            {
+                case "urgent":
+                case "critical":
+                case "p0":
+                case "0":
+                case "emerg":
+                case "emergency":
+                    priority = TicketPriority.Urgent;
+                    return true;
+                case "high":
+                case "p1":
+                case "1":
+                    priority = TicketPriority.High;
+                    return true;
+                case "medium":
+                case "normal":
+                case "mid":
+                case "p2":
+                case "2":
+                    priority = TicketPriority.Medium;
+                    return true;
+                case "low":
+                case "trivial":
+                case "p3":
+                case "3":
+                    priority = TicketPriority.Low;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         public static TicketPriority ParsePriority(string? value)
         {
-            if (string.IsNullOrWhiteSpace(value)) return TicketPriority.Medium;
-            string normalized = value.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "");
-
-            return normalized switch
-            {
-                "urgent" or "critical" or "p0" or "0" or "emerg" or "emergency" => TicketPriority.Urgent,
-                "high" or "p1" or "1" => TicketPriority.High,
-                "medium" or "normal" or "mid" or "p2" or "2" => TicketPriority.Medium,
-                "low" or "trivial" or "p3" or "3" => TicketPriority.Low,
-                _ => TicketPriority.Medium
-            };
+            return TryParsePriority(value, out var priority) ? priority : TicketPriority.Medium;
         }
     }
 }

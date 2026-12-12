@@ -6,7 +6,10 @@ A local-first, zero-telemetry ticket and issue tracking desktop application and 
 
 ## Highlights
 
-- **Local-First & Private**: Stores all data on your machine in standard SQLite (`%APPDATA%\Kerkenez\ticket\tickets.db`). No cloud accounts, no external servers, and zero telemetry.
+- **Local-First & Private**: Stores all data on your machine in standard SQLite (`%APPDATA%\Kerkenez\ticket\accounts\<id>\tickets.db`). No cloud accounts, no external servers required, and zero telemetry.
+- **Multi-Account Buckets**: Isolate personal, work, or team workspaces (`accounts/<id>/`) with per-account preferences, prefixes, and DPAPI-isolated sync secrets.
+- **Cold Archives**: Automatically move aged `Done`/`Killed` tickets into size-capped `.ktarchive.gz` shards while keeping searchable index stubs for instant on-demand pull or restore.
+- **Optional Open Remote Sync (`kt-sync/1`)**: Sync deltas, append-only notes, and content-addressed attachments/archives with any self-hosted hub (Docker, Raspberry Pi, or embedded Entware routers over direct IP, Tailscale, or KeenDNS). See [docs/SYNC_PROTOCOL.md](docs/SYNC_PROTOCOL.md) and [sync-hub/README.md](sync-hub/README.md).
 - **Custom Projects & Apps**: Track issues across any number of projects without rigid presets. Add, customize, and badge projects with your own colors.
 - **Full CLI (`kticket`)**: Create, list, inspect, and transition tickets directly from your command line or scripts.
 - **Built-in MCP Server (`kticket --mcp`)**: Connect local AI coding agents directly to your tickets over stdio.
@@ -17,7 +20,9 @@ A local-first, zero-telemetry ticket and issue tracking desktop application and 
 
 ## Command Line Interface (`kticket`)
 
-The companion CLI provides instant ticket management from PowerShell, Windows Terminal, or Command Prompt.
+The optional companion CLI provides instant ticket management from PowerShell, Windows Terminal, or Command Prompt.
+
+**Opt-In Installation:** Kerkenez Ticket ships as a single desktop executable (`KerkenezTicket.exe`) and never silently drops binaries or modifies `PATH` at startup. To install the CLI, open **Settings → Terminal CLI & MCP Server** and click **Install CLI** (downloads `kticket.exe` from GitHub Releases and verifies its published SHA-256 checksum), then optionally click **Add to PATH** (or **Remove CLI** at any time to undo everything).
 
 ```bash
 # 1. Create a ticket
@@ -59,7 +64,7 @@ kticket uninstall [--yes]
 
 `kticket --mcp` runs a local stdio MCP (Model Context Protocol) server so AI coding agents and assistants can read and manage your tickets directly.
 
-Make sure `kticket` is on your `PATH` by running `kticket register` once (or replace `"kticket"` below with the full path to `kticket.exe`, e.g. `%LOCALAPPDATA%\Programs\Kerkenez\bin\kticket.exe`).
+Make sure `kticket` is installed (via **Settings → Install CLI**) and either on your `PATH` (via **Settings → Add to PATH** or `kticket register`) or referenced by its full path (`%LOCALAPPDATA%\Programs\Kerkenez\bin\kticket.exe`). **Settings → Copy MCP Config** generates the matching JSON automatically.
 
 Add this to your agent's MCP configuration (Claude Desktop, Cursor, Windsurf, Antigravity, Cline, etc.):
 
@@ -106,11 +111,13 @@ A complete uninstall cleans:
 ### Prerequisites
 - [.NET 10.0 SDK](https://dotnet.microsoft.com/download) on Windows 10/11.
 
-### Standalone Build
-To compile single-file standalone binaries for both the Desktop GUI and CLI:
+### Standalone Build & Release Assets
+To compile standalone binaries for the Desktop GUI (`KerkenezTicket.exe`) and optional CLI (`kticket.exe`):
 ```powershell
-dotnet-standalone .\publish\
+dotnet publish KerkenezTicket.csproj -c Release -r win-x64 --self-contained -o .\publish\app\
+dotnet publish cli\KTicketCli.csproj -c Release -r win-x64 --self-contained -o .\publish\cli\
 ```
+When publishing GitHub Releases, attach `KerkenezTicket.exe` for the desktop app release alongside `kticket.exe` and `kticket.exe.sha256` for on-demand CLI installation.
 
 ---
 

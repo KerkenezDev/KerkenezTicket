@@ -30,13 +30,31 @@ namespace KerkenezTicket.CLI.Mcp
             ".sln", ".slnx", ".csproj", ".config"
         };
 
-        private readonly TicketDatabaseService _db;
-        private readonly ConfigService _config;
+        private readonly TicketDatabaseService _defaultDb;
+        private readonly ConfigService _defaultConfig;
+        private readonly string _defaultAccount;
+        private readonly string _defaultDatabasePath;
 
-        public McpToolRegistry(TicketDatabaseService db, ConfigService config)
+        private TicketDatabaseService _db;
+        private ConfigService _config;
+        private string _activeAccount;
+        private string _databasePath;
+
+        public McpToolRegistry(
+            TicketDatabaseService db,
+            ConfigService config,
+            string activeAccount = "default",
+            string? databasePath = null)
         {
-            _db = db ?? throw new ArgumentNullException(nameof(db));
-            _config = config ?? throw new ArgumentNullException(nameof(config));
+            _defaultDb = db ?? throw new ArgumentNullException(nameof(db));
+            _defaultConfig = config ?? throw new ArgumentNullException(nameof(config));
+            _defaultAccount = string.IsNullOrWhiteSpace(activeAccount) ? "default" : activeAccount.Trim().ToLowerInvariant();
+            _defaultDatabasePath = string.IsNullOrWhiteSpace(databasePath) ? ConfigService.DatabaseFilePath : databasePath;
+
+            _db = _defaultDb;
+            _config = _defaultConfig;
+            _activeAccount = _defaultAccount;
+            _databasePath = _defaultDatabasePath;
         }
 
         public JsonArray GetToolDefinitions()
@@ -53,12 +71,13 @@ namespace KerkenezTicket.CLI.Mcp
                         {
                             ["app"] = Prop("string", "Filter by app/project key (e.g. 'auth', 'api')."),
                             ["type"] = Prop("string", "Filter by ticket type (e.g. 'Bug', 'Feature', 'Sync', 'Task', 'Improvement')."),
-                            ["status"] = PropEnum("Filter by status.", "backlog", "todo", "doing", "done", "killed"),
+                            ["status"] = PropEnum("Filter by status.", "draft", "backlog", "todo", "doing", "done", "killed"),
                             ["priority"] = PropEnum("Filter by priority.", "low", "medium", "high", "urgent"),
                             ["tag"] = Prop("string", "Filter by tag (case-insensitive exact match)."),
                             ["search"] = Prop("string", "Search query matched against ticket ID, title, description, notes, and tags."),
-                            ["open_only"] = Prop("boolean", "When true and status is omitted, excludes 'done' and 'killed' tickets."),
-                            ["limit"] = Prop("integer", "Maximum number of tickets to return (minimum 1).")
+                            ["open_only"] = Prop("boolean", "When true and status is omitted, excludes 'draft', 'done', and 'killed' tickets."),
+                            ["limit"] = Prop("integer", "Maximum number of tickets to return (minimum 1)."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account 'default').")
                         }
                     },
                     readOnly: true, destructive: false, idempotent: true
@@ -71,7 +90,8 @@ namespace KerkenezTicket.CLI.Mcp
                         ["type"] = "object",
                         ["properties"] = new JsonObject
                         {
-                            ["id"] = Prop("string", "Ticket ID or number (e.g. 'KT-1' or '1').")
+                            ["id"] = Prop("string", "Ticket ID or number (e.g. 'KT-1' or '1')."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account 'default').")
                         },
                         ["required"] = new JsonArray("id")
                     },
@@ -85,7 +105,8 @@ namespace KerkenezTicket.CLI.Mcp
                         ["type"] = "object",
                         ["properties"] = new JsonObject
                         {
-                            ["app"] = Prop("string", "Optional app/project key to scope statistics.")
+                            ["app"] = Prop("string", "Optional app/project key to scope statistics."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account 'default').")
                         }
                     },
                     readOnly: true, destructive: false, idempotent: true
@@ -111,6 +132,16 @@ namespace KerkenezTicket.CLI.Mcp
                     readOnly: true, destructive: false, idempotent: true
                 ),
                 BuildTool(
+                    "list_accounts",
+                    "List configured local/remote account buckets and show the active account.",
+                    new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject()
+                    },
+                    readOnly: true, destructive: false, idempotent: true
+                ),
+                BuildTool(
                     "create_ticket",
                     "Create a new local ticket with optional metadata, tags, initial notes, and file attachments.",
                     new JsonObject
@@ -122,11 +153,12 @@ namespace KerkenezTicket.CLI.Mcp
                             ["app"] = Prop("string", "Target app or project key (defaults to configured DefaultApp or 'general')."),
                             ["type"] = Prop("string", "Ticket type such as 'Bug', 'Feature', 'Sync', 'Task', or 'Improvement'."),
                             ["priority"] = PropEnum("Priority level.", "low", "medium", "high", "urgent"),
-                            ["status"] = PropEnum("Initial status (defaults to 'todo').", "backlog", "todo", "doing", "done", "killed"),
+                            ["status"] = PropEnum("Initial status (defaults to 'todo').", "draft", "backlog", "todo", "doing", "done", "killed"),
                             ["description"] = Prop("string", "Detailed ticket description."),
                             ["notes"] = Prop("string", "Initial work notes text."),
                             ["tags"] = PropStringArray("List of tags to associate with the ticket."),
-                            ["attach_files"] = PropStringArray("Local file paths to attach to the ticket.")
+                            ["attach_files"] = PropStringArray("Local file paths to attach to the ticket."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account 'default').")
                         },
                         ["required"] = new JsonArray("title")
                     },
@@ -145,10 +177,13 @@ namespace KerkenezTicket.CLI.Mcp
                             ["description"] = Prop("string", "Updated description."),
                             ["app"] = Prop("string", "Updated app/project key."),
                             ["type"] = Prop("string", "Updated ticket type."),
-                            ["status"] = PropEnum("Updated status.", "backlog", "todo", "doing", "done", "killed"),
+                            ["status"] = PropEnum("Updated status.", "draft", "backlog", "todo", "doing", "done", "killed"),
                             ["priority"] = PropEnum("Updated priority.", "low", "medium", "high", "urgent"),
                             ["tags"] = PropStringArray("Replacement list of tags."),
-                            ["notes"] = Prop("string", "Replacement full work notes text.")
+                            ["add_tags"] = PropStringArray("Tags to add without replacing existing tags."),
+                            ["remove_tags"] = PropStringArray("Tags to remove."),
+                            ["notes"] = Prop("string", "Replacement full work notes text."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account 'default').")
                         },
                         ["required"] = new JsonArray("id")
                     },
@@ -163,8 +198,9 @@ namespace KerkenezTicket.CLI.Mcp
                         ["properties"] = new JsonObject
                         {
                             ["id"] = Prop("string", "Ticket ID or number (e.g. 'KT-1' or '1')."),
-                            ["status"] = PropEnum("Target status.", "backlog", "todo", "doing", "done", "killed"),
-                            ["note"] = Prop("string", "Optional note to append with a timestamp when changing status.")
+                            ["status"] = PropEnum("Target status.", "draft", "backlog", "todo", "doing", "done", "killed"),
+                            ["note"] = Prop("string", "Optional note to append with a timestamp when changing status."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account 'default').")
                         },
                         ["required"] = new JsonArray("id", "status")
                     },
@@ -271,7 +307,81 @@ namespace KerkenezTicket.CLI.Mcp
                         {
                             ["id"] = Prop("string", "Optional ticket ID or number. Omit to export all tickets."),
                             ["format"] = PropEnum("Export format (defaults to configured DefaultExportFormat or 'zip').", "zip", "folder", "markdown"),
-                            ["output_dir"] = Prop("string", "Optional destination directory (defaults to configured export folder).")
+                            ["output_dir"] = Prop("string", "Optional destination directory (defaults to configured export folder)."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account).")
+                        }
+                    },
+                    readOnly: false, destructive: false, idempotent: false
+                ),
+                BuildTool(
+                    "list_archived_tickets",
+                    "List cold-archived ticket stubs stored in the index table without reading archive shards.",
+                    new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["app"] = Prop("string", "Optional app/project filter."),
+                            ["search"] = Prop("string", "Optional search query on ticket ID or title."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account).")
+                        }
+                    },
+                    readOnly: true, destructive: false, idempotent: true
+                ),
+                BuildTool(
+                    "pull_archived_ticket",
+                    "Pull a cold-archived ticket's full details (from local shard or remote hub) and optionally restore it to the active database.",
+                    new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["id"] = Prop("string", "Archived ticket ID or number (e.g. 'KT-5')."),
+                            ["restore"] = Prop("boolean", "When true, restores the ticket and its attachments back into the active database."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account).")
+                        },
+                        ["required"] = new JsonArray("id")
+                    },
+                    readOnly: false, destructive: false, idempotent: true
+                ),
+                BuildTool(
+                    "run_cold_archive",
+                    "Move old Done/Killed tickets into size-capped compressed cold archive shards.",
+                    new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["older_than_days"] = Prop("integer", "Archive closed tickets older than N days (defaults to configured ColdArchiveAfterDays)."),
+                            ["max_shard_mb"] = Prop("integer", "Max shard file size in MB before rotating (defaults to configured ColdArchiveMaxShardSizeMb)."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account).")
+                        }
+                    },
+                    readOnly: false, destructive: false, idempotent: false
+                ),
+                BuildTool(
+                    "sync_status",
+                    "Inspect remote sync configuration, pending outbox delta count, and last sync cursor/error for an account.",
+                    new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account).")
+                        }
+                    },
+                    readOnly: true, destructive: false, idempotent: true
+                ),
+                BuildTool(
+                    "sync_now",
+                    "Run a bidirectional delta + blob sync cycle against the configured remote kt-sync/1 hub.",
+                    new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["force"] = Prop("boolean", "Run sync even if auto-sync Enabled flag is false (requires ServerBaseUrl)."),
+                            ["account"] = Prop("string", "Optional account ID or name (defaults to active account).")
                         }
                     },
                     readOnly: false, destructive: false, idempotent: false
@@ -281,8 +391,29 @@ namespace KerkenezTicket.CLI.Mcp
 
         public (bool Found, McpToolResult Result) ExecuteTool(string toolName, JsonElement arguments)
         {
+            string prevActive = _defaultAccount;
+            bool switched = false;
             try
             {
+                if (!TryValidateAccount(arguments, out string resolvedAccount, out string? accErr))
+                {
+                    return (true, ErrorResult(accErr!));
+                }
+
+                if (!string.Equals(resolvedAccount, _defaultAccount, StringComparison.OrdinalIgnoreCase))
+                {
+                    AccountService.SetActiveAccount(resolvedAccount, persist: false);
+                    switched = true;
+                    _activeAccount = resolvedAccount;
+                    _config = new ConfigService();
+                    _databasePath = ConfigService.DatabaseFilePath;
+                    _db = new TicketDatabaseService(_databasePath)
+                    {
+                        RecordSyncOutbox = _config.Settings.Sync?.Enabled ?? false,
+                        LocalDeviceId = string.IsNullOrWhiteSpace(_config.Settings.Sync?.DeviceId) ? "local" : _config.Settings.Sync.DeviceId
+                    };
+                }
+
                 return toolName switch
                 {
                     "list_tickets" => (true, HandleListTickets(arguments)),
@@ -290,6 +421,7 @@ namespace KerkenezTicket.CLI.Mcp
                     "get_stats" => (true, HandleGetStats(arguments)),
                     "list_apps" => (true, HandleListApps()),
                     "list_ticket_types" => (true, HandleListTicketTypes()),
+                    "list_accounts" => (true, HandleListAccounts()),
                     "create_ticket" => (true, HandleCreateTicket(arguments)),
                     "update_ticket" => (true, HandleUpdateTicket(arguments)),
                     "set_ticket_status" => (true, HandleSetTicketStatus(arguments)),
@@ -300,12 +432,28 @@ namespace KerkenezTicket.CLI.Mcp
                     "delete_attachment" => (true, HandleDeleteAttachment(arguments)),
                     "upsert_app" => (true, HandleUpsertApp(arguments)),
                     "export_tickets" => (true, HandleExportTickets(arguments)),
+                    "list_archived_tickets" => (true, HandleListArchivedTickets(arguments)),
+                    "pull_archived_ticket" => (true, HandlePullArchivedTicket(arguments)),
+                    "run_cold_archive" => (true, HandleRunColdArchive(arguments)),
+                    "sync_status" => (true, HandleSyncStatus()),
+                    "sync_now" => (true, HandleSyncNow(arguments)),
                     _ => (false, ErrorResult($"Unknown tool: {toolName}"))
                 };
             }
             catch (Exception ex)
             {
                 return (true, ErrorResult($"Tool '{toolName}' failed: {ex.Message}"));
+            }
+            finally
+            {
+                if (switched)
+                {
+                    AccountService.SetActiveAccount(prevActive, persist: false);
+                    _db = _defaultDb;
+                    _config = _defaultConfig;
+                    _activeAccount = _defaultAccount;
+                    _databasePath = _defaultDatabasePath;
+                }
             }
         }
 
@@ -333,7 +481,7 @@ namespace KerkenezTicket.CLI.Mcp
             {
                 if (!TryParseStatus(statusStr, out var s))
                 {
-                    return ErrorResult($"Invalid status '{statusStr}'. Valid values: backlog, todo, doing, done, killed.");
+                    return ErrorResult($"Invalid status '{statusStr}'. Valid values: draft, backlog, todo, doing, done, killed.");
                 }
                 parsedStatus = s;
             }
@@ -375,7 +523,7 @@ namespace KerkenezTicket.CLI.Mcp
 
             if (!parsedStatus.HasValue && openOnly)
             {
-                query = query.Where(t => t.Status != TicketStatus.Done && t.Status != TicketStatus.Killed);
+                query = query.Where(t => t.Status != TicketStatus.Draft && t.Status != TicketStatus.Done && t.Status != TicketStatus.Killed);
             }
 
             var matched = query.ToList();
@@ -424,6 +572,7 @@ namespace KerkenezTicket.CLI.Mcp
                 app = string.IsNullOrWhiteSpace(app) ? "all" : app.Trim().ToLowerInvariant(),
                 total = stats.Total,
                 open,
+                draft = stats.Draft,
                 backlog = stats.Backlog,
                 todo = stats.Todo,
                 doing = stats.Doing,
@@ -448,6 +597,28 @@ namespace KerkenezTicket.CLI.Mcp
             {
                 default_app = _config.Settings.DefaultApp,
                 apps
+            });
+        }
+
+        private McpToolResult HandleListAccounts()
+        {
+            var accounts = AccountService.ListAccounts().Select(a =>
+            {
+                string folder = AccountService.GetAccountFolder(a.Id);
+                return new
+                {
+                    id = a.Id,
+                    name = a.Name,
+                    active = string.Equals(a.Id, _defaultAccount, StringComparison.OrdinalIgnoreCase),
+                    data_dir = folder,
+                    database_path = Path.Combine(folder, "tickets.db")
+                };
+            }).ToList();
+
+            return TextResult(new
+            {
+                active_account = _defaultAccount,
+                accounts
             });
         }
 
@@ -496,7 +667,7 @@ namespace KerkenezTicket.CLI.Mcp
             {
                 if (!TryParseStatus(statusArg, out status))
                 {
-                    return ErrorResult($"Invalid status '{statusArg}'. Valid values: backlog, todo, doing, done, killed.");
+                    return ErrorResult($"Invalid status '{statusArg}'. Valid values: draft, backlog, todo, doing, done, killed.");
                 }
             }
 
@@ -629,7 +800,7 @@ namespace KerkenezTicket.CLI.Mcp
             {
                 if (!TryGetStringProperty(args, "status", out string? statusStr) || !TryParseStatus(statusStr, out var newStatus))
                 {
-                    return ErrorResult($"Invalid status '{GetOptionalString(args, "status")}'. Valid values: backlog, todo, doing, done, killed.");
+                    return ErrorResult($"Invalid status '{GetOptionalString(args, "status")}'. Valid values: draft, backlog, todo, doing, done, killed.");
                 }
                 ticket.Status = newStatus;
             }
@@ -650,6 +821,38 @@ namespace KerkenezTicket.CLI.Mcp
                     return ErrorResult(tagsErr!);
                 }
                 ticket.Tags = newTags ?? new List<string>();
+            }
+
+            if (HasNonNullProperty(args, "remove_tags"))
+            {
+                if (!TryGetOptionalStringArray(args, "remove_tags", out var remTags, out string? remErr))
+                {
+                    return ErrorResult(remErr!);
+                }
+                if (remTags != null && remTags.Count > 0 && ticket.Tags != null)
+                {
+                    var remSet = new HashSet<string>(remTags, StringComparer.OrdinalIgnoreCase);
+                    ticket.Tags = ticket.Tags.Where(t => !remSet.Contains(t)).ToList();
+                }
+            }
+
+            if (HasNonNullProperty(args, "add_tags"))
+            {
+                if (!TryGetOptionalStringArray(args, "add_tags", out var addTags, out string? addErr))
+                {
+                    return ErrorResult(addErr!);
+                }
+                if (addTags != null)
+                {
+                    ticket.Tags ??= new List<string>();
+                    foreach (string t in addTags)
+                    {
+                        if (!ticket.Tags.Contains(t, StringComparer.OrdinalIgnoreCase))
+                        {
+                            ticket.Tags.Add(t);
+                        }
+                    }
+                }
             }
 
             if (!_db.UpdateTicket(ticket))
@@ -676,7 +879,7 @@ namespace KerkenezTicket.CLI.Mcp
             }
             if (!TryParseStatus(statusStr, out var newStatus))
             {
-                return ErrorResult($"Invalid status '{statusStr}'. Valid values: backlog, todo, doing, done, killed.");
+                return ErrorResult($"Invalid status '{statusStr}'. Valid values: draft, backlog, todo, doing, done, killed.");
             }
 
             var ticket = _db.GetTicketById(id);
@@ -688,18 +891,18 @@ namespace KerkenezTicket.CLI.Mcp
             string previousStatus = ticket.Status.ToKey();
             ticket.Status = newStatus;
 
+            if (!_db.UpdateTicket(ticket))
+            {
+                return ErrorResult($"Failed to update ticket status: {ticket.FormattedId}");
+            }
+
             string? note = GetOptionalString(args, "note");
             bool noteAppended = false;
             if (!string.IsNullOrWhiteSpace(note))
             {
-                string entry = BuildTimestampedNote(note);
-                ticket.Notes = AppendNoteEntry(ticket.Notes, entry);
+                _db.AppendStructuredNote(ticket.Id, note.Trim(), Environment.UserName);
+                ticket = _db.GetTicketById(ticket.Id) ?? ticket;
                 noteAppended = true;
-            }
-
-            if (!_db.UpdateTicket(ticket))
-            {
-                return ErrorResult($"Failed to update ticket status: {ticket.FormattedId}");
             }
 
             return TextResult(new
@@ -732,12 +935,12 @@ namespace KerkenezTicket.CLI.Mcp
             }
 
             string entry = BuildTimestampedNote(note);
-            ticket.Notes = AppendNoteEntry(ticket.Notes, entry);
-
-            if (!_db.UpdateTicket(ticket))
+            if (!_db.AppendStructuredNote(ticket.Id, note.Trim(), Environment.UserName))
             {
                 return ErrorResult($"Failed to append note to ticket: {ticket.FormattedId}");
             }
+
+            ticket = _db.GetTicketById(ticket.Id) ?? ticket;
 
             return TextResult(new
             {
@@ -1144,93 +1347,161 @@ namespace KerkenezTicket.CLI.Mcp
             };
         }
 
+        private McpToolResult HandleListArchivedTickets(JsonElement args)
+        {
+            string? app = GetOptionalString(args, "app");
+            string? search = GetOptionalString(args, "search");
+            var items = _db.GetAllArchivedTicketIndices(app, search);
+
+            return TextResult(new
+            {
+                account = _activeAccount,
+                count = items.Count,
+                archived_tickets = items.Select(x => new
+                {
+                    id = x.Id,
+                    ticket_number = x.TicketNumber,
+                    app = x.App,
+                    type = x.TicketType,
+                    status = x.Status.ToKey(),
+                    priority = x.Priority.ToKey(),
+                    title = x.Title,
+                    created_at = FormatUtc(x.CreatedAtUtc),
+                    closed_at = FormatUtc(x.ClosedAtUtc),
+                    archived_at = FormatUtc(x.ArchivedAtUtc),
+                    archive_file = x.ArchiveFile,
+                    archive_sha256 = x.ArchiveSha256,
+                    attachment_count = x.AttachmentCount
+                }).ToList()
+            });
+        }
+
+        private McpToolResult HandlePullArchivedTicket(JsonElement args)
+        {
+            if (!TryGetRequiredString(args, "id", out string id, out string? idErr))
+            {
+                return ErrorResult(idErr!);
+            }
+
+            bool restore = GetOptionalBool(args, "restore") ?? false;
+            var archiveSvc = new ColdArchiveService(_db, _config);
+            var syncSvc = !string.IsNullOrWhiteSpace(_config.Settings.Sync?.ServerBaseUrl)
+                ? new SyncService(_db, _config, _activeAccount)
+                : null;
+
+            var res = restore
+                ? archiveSvc.RestoreArchivedTicketAsync(id, syncSvc).GetAwaiter().GetResult()
+                : archiveSvc.PullArchivedTicketAsync(id, syncSvc).GetAwaiter().GetResult();
+
+            if (!res.Success || res.Entry == null || res.Index == null)
+            {
+                return ErrorResult(res.Message);
+            }
+
+            return TextResult(new
+            {
+                restored = restore,
+                pulled_from_remote = res.PulledFromRemote,
+                archive_file = res.Index.ArchiveFile,
+                ticket = MapFullTicket(res.Entry.Ticket)
+            });
+        }
+
+        private McpToolResult HandleRunColdArchive(JsonElement args)
+        {
+            if (!TryGetOptionalInt(args, "older_than_days", out int? days, out string? dErr))
+            {
+                return ErrorResult(dErr!);
+            }
+            if (!TryGetOptionalInt(args, "max_shard_mb", out int? maxMb, out string? mErr))
+            {
+                return ErrorResult(mErr!);
+            }
+
+            var archiveSvc = new ColdArchiveService(_db, _config);
+            var res = archiveSvc.RunColdArchive(days, maxMb);
+            return TextResult(new
+            {
+                account = _activeAccount,
+                archived_count = res.ArchivedCount,
+                archived_ticket_ids = res.ArchivedTicketIds,
+                shard_files_touched = res.ShardFilesTouched,
+                message = res.Message
+            });
+        }
+
+        private McpToolResult HandleSyncStatus()
+        {
+            var sync = _config.Settings.Sync ?? new SyncSettings();
+            var secrets = AccountSecretStore.LoadSecrets(_activeAccount);
+            bool hasSecret = !string.IsNullOrWhiteSpace(secrets.SyncBearerToken) ||
+                             (!string.IsNullOrWhiteSpace(secrets.CustomAuthHeaderName) && !string.IsNullOrWhiteSpace(secrets.CustomAuthHeaderValue));
+
+            return TextResult(new
+            {
+                account = _activeAccount,
+                enabled = sync.Enabled,
+                server_base_url = sync.ServerBaseUrl,
+                remote_account_id = string.IsNullOrWhiteSpace(sync.RemoteAccountId) ? _activeAccount : sync.RemoteAccountId,
+                auth_mode = sync.AuthMode,
+                has_secret_configured = hasSecret,
+                device_id = sync.DeviceId,
+                pending_outbox_count = _db.GetPendingOutboxCount(),
+                last_sync_at = _db.GetSyncState("last_sync_at"),
+                last_sync_error = _db.GetSyncState("last_sync_error")
+            });
+        }
+
+        private McpToolResult HandleSyncNow(JsonElement args)
+        {
+            bool force = GetOptionalBool(args, "force") ?? false;
+            var syncSvc = new SyncService(_db, _config, _activeAccount);
+            var res = syncSvc.SyncNowAsync(ignoreEnabledFlag: force).GetAwaiter().GetResult();
+            if (!res.Success)
+            {
+                return ErrorResult(res.Message);
+            }
+
+            return TextResult(new
+            {
+                account = _activeAccount,
+                pushed_count = res.PushedCount,
+                pulled_count = res.PulledCount,
+                blobs_uploaded = res.BlobsUploaded,
+                blobs_downloaded = res.BlobsDownloaded,
+                cursor = res.Cursor,
+                message = res.Message
+            });
+        }
+
+        private bool TryValidateAccount(JsonElement args, out string accountId, out string? error)
+        {
+            accountId = _defaultAccount;
+            error = null;
+            if (!HasNonNullProperty(args, "account")) return true;
+
+            if (!TryGetStringProperty(args, "account", out string? requested) || string.IsNullOrWhiteSpace(requested))
+            {
+                return true;
+            }
+
+            if (!AccountService.TryResolveAccount(requested, out var profile, out error) || profile == null)
+            {
+                return false;
+            }
+
+            accountId = profile.Id;
+            return true;
+        }
+
         private static bool TryParseStatus(string? value, out TicketStatus status)
         {
-            status = default;
-            if (string.IsNullOrWhiteSpace(value)) return false;
-
-            string normalized = value.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "").Replace("_", "");
-            switch (normalized)
-            {
-                case "backlog":
-                case "later":
-                case "icebox":
-                case "future":
-                case "planning":
-                    status = TicketStatus.Backlog;
-                    return true;
-                case "todo":
-                case "open":
-                case "pending":
-                    status = TicketStatus.Todo;
-                    return true;
-                case "doing":
-                case "inprogress":
-                case "progress":
-                case "active":
-                case "working":
-                case "wip":
-                    status = TicketStatus.Doing;
-                    return true;
-                case "done":
-                case "completed":
-                case "resolved":
-                case "closed":
-                case "finish":
-                case "finished":
-                    status = TicketStatus.Done;
-                    return true;
-                case "killed":
-                case "kill":
-                case "cancelled":
-                case "canceled":
-                case "dropped":
-                case "wontfix":
-                case "dead":
-                    status = TicketStatus.Killed;
-                    return true;
-                default:
-                    return false;
-            }
+            return TicketStatusExtensions.TryParseStatus(value, out status);
         }
 
         private static bool TryParsePriority(string? value, out TicketPriority priority)
         {
-            priority = default;
-            if (string.IsNullOrWhiteSpace(value)) return false;
-
-            string normalized = value.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "").Replace("_", "");
-            switch (normalized)
-            {
-                case "urgent":
-                case "critical":
-                case "p0":
-                case "0":
-                case "emerg":
-                case "emergency":
-                    priority = TicketPriority.Urgent;
-                    return true;
-                case "high":
-                case "p1":
-                case "1":
-                    priority = TicketPriority.High;
-                    return true;
-                case "medium":
-                case "normal":
-                case "mid":
-                case "p2":
-                case "2":
-                    priority = TicketPriority.Medium;
-                    return true;
-                case "low":
-                case "trivial":
-                case "p3":
-                case "3":
-                    priority = TicketPriority.Low;
-                    return true;
-                default:
-                    return false;
-            }
+            return TicketPriorityExtensions.TryParsePriority(value, out priority);
         }
 
         private static bool TryParseExportFormat(string? value, out ExportFormat format)

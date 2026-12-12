@@ -60,8 +60,8 @@ namespace KerkenezTicket.Models
         public string ListViewGrouping { get; set; } = "Status"; // "Status", "App", "None"
         public bool ConfirmBeforeDelete { get; set; } = true;
 
-        // Background / CLI Options (handled silently)
-        public bool CliAutoRegisterPath { get; set; } = true;
+        // Background / CLI Options (opt-in only)
+        public bool CliAutoRegisterPath { get; set; } = false;
 
         // Storage & Backup Options
         public string DatabasePath { get; set; } = "";
@@ -71,15 +71,21 @@ namespace KerkenezTicket.Models
         public bool AutoBackupOnExit { get; set; } = false;
         public int MaxBackupsToRetain { get; set; } = 10;
 
+        // Cold Archive Options
+        public bool ColdArchiveEnabled { get; set; } = false;
+        public int ColdArchiveAfterDays { get; set; } = 90;
+        public int ColdArchiveMaxShardSizeMb { get; set; } = 15;
+        public string ColdArchiveDirectory { get; set; } = "";
+        public bool ColdArchiveSyncToRemote { get; set; } = true;
+
+        // Optional Remote Sync Hub
+        public SyncSettings Sync { get; set; } = new SyncSettings();
+
         // Shortcuts (Desktop + Start Menu)
         public bool ShortcutsCreated { get; set; } = false;
 
         public static AppSettings CreateDefault()
         {
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            string defaultBackupDir = Path.Combine(appData, "Kerkenez", "ticket", "backups");
-            string defaultDbPath = Path.Combine(appData, "Kerkenez", "ticket", "tickets.db");
-
             return new AppSettings
             {
                 AppVersion = "1.0.0",
@@ -107,11 +113,20 @@ namespace KerkenezTicket.Models
                 LastSelectedTicketId = "",
                 ListViewGrouping = "Status",
                 ConfirmBeforeDelete = true,
-                CliAutoRegisterPath = true,
-                DatabasePath = defaultDbPath,
-                BackupDirectory = defaultBackupDir,
+                CliAutoRegisterPath = false,
+                DatabasePath = Services.ConfigService.DatabaseFilePath,
+                BackupDirectory = Services.ConfigService.BackupsFolder,
                 AutoBackupOnExit = false,
                 MaxBackupsToRetain = 10,
+                ColdArchiveEnabled = false,
+                ColdArchiveAfterDays = 90,
+                ColdArchiveMaxShardSizeMb = 15,
+                ColdArchiveDirectory = Services.ConfigService.ArchivesFolder,
+                ColdArchiveSyncToRemote = true,
+                Sync = new SyncSettings
+                {
+                    DeviceId = Guid.NewGuid().ToString("N")[..16]
+                },
                 ShortcutsCreated = false
             };
         }

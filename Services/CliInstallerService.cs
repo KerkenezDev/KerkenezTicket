@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace KerkenezTicket.Services
 {
@@ -12,10 +15,17 @@ namespace KerkenezTicket.Services
     {
         UpToDate,
         Installed,
+        Downloaded,
         Migrated,
         LockedUpdatePending,
         LegacyCleanupPending,
         SourceNotFound,
+        ChecksumMismatch,
+        NetworkError,
+        PathAdded,
+        PathRemoved,
+        Removed,
+        Cancelled,
         PathRegistrationFailed,
         Error
     }
@@ -52,6 +62,9 @@ namespace KerkenezTicket.Services
 
     public static class CliInstallerService
     {
+        public const string GitHubLatestReleaseApiUrl = "https://api.github.com/repos/KerkenezDev/KerkenezTicket/releases/latest";
+        private const string GitHubUserAgent = "KerkenezTicket/1.0";
+
         private static readonly string[] KticketOwnedFileNames =
         {
             "kticket.exe",
@@ -104,9 +117,19 @@ namespace KerkenezTicket.Services
                 CliInstallDirectory);
         }
 
-        public static string GetMcpConfigJson(bool useFullPath = false)
+        public static bool HasAnyCliArtifacts()
         {
-            string command = useFullPath ? CliExecutablePath : "kticket";
+            string userPath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User) ?? "";
+            return IsCliInstalled()
+                || IsPathEntryPresent(userPath, CliInstallDirectory)
+                || Directory.Exists(LegacyCliInstallDirectory)
+                || IsPathEntryPresent(userPath, LegacyCliInstallDirectory);
+        }
+
+        public static string GetMcpConfigJson(bool? useFullPath = null)
+        {
+            bool resolveFullPath = useFullPath ?? !IsPathRegistered();
+            string command = resolveFullPath ? CliExecutablePath : "kticket";
             var payload = new
             {
                 mcpServers = new
@@ -119,6 +142,441 @@ namespace KerkenezTicket.Services
                 }
             };
             return JsonSerializer.Serialize(payload, IndentedJsonOptions);
+        }
+
+        public static Task<CliInstallResult> DownloadAndInstallCliAsync(
+            IProgress<string>? statusProgress = null,
+            CancellationToken cancellationToken = default)
+        {
+            return DownloadAndInstallCliAsync(statusProgress, cancellationToken, null, null);
+        }
+
+        internal static async Task<CliInstallResult> DownloadAndInstallCliAsync(
+            IProgress<string>? statusProgress,
+            CancellationToken cancellationToken,
+            HttpClient? httpClient,
+            CliInstallEnvironment? env)
+        {
+            env ??= CliInstallEnvironment.Default;
+            string binExePath = Path.Combine(env.BinDirectory, "kticket.exe");
+            string tempDownloadPath = Path.Combine(env.BinDirectory, $"kticket.exe.{Guid.NewGuid():N}.download");
+            bool ownsClient = httpClient == null;
+            HttpClient client = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
+
+            try
+            {
+                statusProgress?.Report("Querying latest GitHub release...");
+                using var releaseReq = new HttpRequestMessage(HttpMethod.Get, GitHubLatestReleaseApiUrl);
+                releaseReq.Headers.TryAddWithoutValidation("User-Agent", GitHubUserAgent);
+                releaseReq.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+
+                using var releaseResp = await client.SendAsync(releaseReq, cancellationToken).ConfigureAwait(false);
+                if (!releaseResp.IsSuccessStatusCode)
+                {
+                    return new CliInstallResult
+                    {
+                        Success = false,
+                        Status = CliInstallStatus.NetworkError,
+                        ExecutablePath = binExePath,
+                        Message = $"GitHub Release check failed (HTTP {(int)releaseResp.StatusCode} {releaseResp.ReasonPhrase})."
+                    };
+                }
+
+                string releaseJson = await releaseResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(releaseJson);
+                JsonElement root = doc.RootElement;
+
+                string tagName = root.TryGetProperty("tag_name", out var tagProp) && tagProp.ValueKind == JsonValueKind.String
+                    ? (tagProp.GetString() ?? "latest")
+                    : "latest";
+
+                if (!root.TryGetProperty("assets", out var assetsProp) || assetsProp.ValueKind != JsonValueKind.Array)
+                {
+                    return new CliInstallResult
+                    {
+                        Success = false,
+                        Status = CliInstallStatus.SourceNotFound,
+                        ExecutablePath = binExePath,
+                        Message = $"Release {tagName} has no downloadable assets."
+                    };
+                }
+
+                string? exeUrl = null;
+                string? exeDigest = null;
+                string? preferredChecksumUrl = null;
+                string? fallbackChecksumUrl = null;
+
+                foreach (var asset in assetsProp.EnumerateArray())
+                {
+                    string name = asset.TryGetProperty("name", out var nProp) && nProp.ValueKind == JsonValueKind.String
+                        ? (nProp.GetString() ?? "")
+                        : "";
+                    string url = asset.TryGetProperty("browser_download_url", out var uProp) && uProp.ValueKind == JsonValueKind.String
+                        ? (uProp.GetString() ?? "")
+                        : "";
+
+                    if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(url))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(name, "kticket.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        exeUrl = url;
+                        if (asset.TryGetProperty("digest", out var dProp) && dProp.ValueKind == JsonValueKind.String)
+                        {
+                            exeDigest = dProp.GetString();
+                        }
+                    }
+                    else if (string.Equals(name, "kticket.exe.sha256", StringComparison.OrdinalIgnoreCase))
+                    {
+                        preferredChecksumUrl = url;
+                    }
+                    else if (string.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(name, "checksums.txt", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(name, "SHA256SUMS", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fallbackChecksumUrl ??= url;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(exeUrl))
+                {
+                    return new CliInstallResult
+                    {
+                        Success = false,
+                        Status = CliInstallStatus.SourceNotFound,
+                        ExecutablePath = binExePath,
+                        Message = $"Release {tagName} does not include kticket.exe."
+                    };
+                }
+
+                // Resolve published SHA-256 checksum before accepting any binary
+                string? expectedSha256 = null;
+                string? checksumUrl = preferredChecksumUrl ?? fallbackChecksumUrl;
+                if (!string.IsNullOrWhiteSpace(checksumUrl))
+                {
+                    statusProgress?.Report("Fetching published SHA-256 checksum...");
+                    using var sumReq = new HttpRequestMessage(HttpMethod.Get, checksumUrl);
+                    sumReq.Headers.TryAddWithoutValidation("User-Agent", GitHubUserAgent);
+                    using var sumResp = await client.SendAsync(sumReq, cancellationToken).ConfigureAwait(false);
+                    if (sumResp.IsSuccessStatusCode)
+                    {
+                        string sumContent = await sumResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                        if (TryParseSha256ForFile(sumContent, "kticket.exe", out string parsed))
+                        {
+                            expectedSha256 = parsed;
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(expectedSha256) &&
+                    !string.IsNullOrWhiteSpace(exeDigest) &&
+                    exeDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string candidate = exeDigest.Substring("sha256:".Length).Trim();
+                    if (IsSha256Hex(candidate))
+                    {
+                        expectedSha256 = candidate.ToLowerInvariant();
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(expectedSha256))
+                {
+                    return new CliInstallResult
+                    {
+                        Success = false,
+                        Status = CliInstallStatus.ChecksumMismatch,
+                        ExecutablePath = binExePath,
+                        Message = $"Release {tagName} does not provide a published SHA-256 checksum for kticket.exe. Download aborted."
+                    };
+                }
+
+                if (!Directory.Exists(env.BinDirectory))
+                {
+                    Directory.CreateDirectory(env.BinDirectory);
+                }
+
+                statusProgress?.Report($"Downloading kticket.exe ({tagName})...");
+                using (var exeReq = new HttpRequestMessage(HttpMethod.Get, exeUrl))
+                {
+                    exeReq.Headers.TryAddWithoutValidation("User-Agent", GitHubUserAgent);
+                    using var exeResp = await client.SendAsync(exeReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                    if (!exeResp.IsSuccessStatusCode)
+                    {
+                        return new CliInstallResult
+                        {
+                            Success = false,
+                            Status = CliInstallStatus.NetworkError,
+                            ExecutablePath = binExePath,
+                            Message = $"Failed to download kticket.exe (HTTP {(int)exeResp.StatusCode} {exeResp.ReasonPhrase})."
+                        };
+                    }
+
+                    long? totalBytes = exeResp.Content.Headers.ContentLength;
+                    await using var netStream = await exeResp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    await using (var fs = new FileStream(tempDownloadPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    {
+                        byte[] buffer = new byte[81920];
+                        long totalRead = 0;
+                        int lastPercent = -1;
+                        int read;
+                        while ((read = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+                        {
+                            await fs.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                            totalRead += read;
+                            if (totalBytes.HasValue && totalBytes.Value > 0)
+                            {
+                                int pct = (int)Math.Clamp((totalRead * 100L) / totalBytes.Value, 0, 100);
+                                if (pct != lastPercent && (pct % 10 == 0 || pct == 100))
+                                {
+                                    lastPercent = pct;
+                                    statusProgress?.Report($"Downloading kticket.exe ({tagName})... {pct}%");
+                                }
+                            }
+                        }
+                    }
+                }
+
+                statusProgress?.Report("Verifying SHA-256 checksum...");
+                string actualSha256 = Convert.ToHexString(ComputeFileSha256(tempDownloadPath)).ToLowerInvariant();
+                if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteFileQuietly(tempDownloadPath);
+                    return new CliInstallResult
+                    {
+                        Success = false,
+                        Status = CliInstallStatus.ChecksumMismatch,
+                        ExecutablePath = binExePath,
+                        Message = $"SHA-256 verification failed for kticket.exe (expected {expectedSha256[..12]}..., got {actualSha256[..12]}...). File was discarded."
+                    };
+                }
+
+                try
+                {
+                    File.Move(tempDownloadPath, binExePath, overwrite: true);
+                }
+                catch (Exception ex) when (IsFileLockException(ex))
+                {
+                    TryDeleteFileQuietly(tempDownloadPath);
+                    return new CliInstallResult
+                    {
+                        Success = false,
+                        Status = CliInstallStatus.LockedUpdatePending,
+                        IsLocked = true,
+                        ExecutablePath = binExePath,
+                        Message = "kticket.exe is currently in use by a running AI agent or MCP process. Close it and try again."
+                    };
+                }
+
+                CleanupStaleCompanionFilesInBin(env.BinDirectory, keepExe: true);
+
+                return new CliInstallResult
+                {
+                    Success = true,
+                    Status = CliInstallStatus.Downloaded,
+                    ExecutablePath = binExePath,
+                    Message = $"Installed kticket.exe ({tagName}) and verified SHA-256 ({actualSha256[..12]}...)."
+                };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                TryDeleteFileQuietly(tempDownloadPath);
+                return new CliInstallResult
+                {
+                    Success = false,
+                    Status = CliInstallStatus.Cancelled,
+                    ExecutablePath = binExePath,
+                    Message = "CLI download cancelled."
+                };
+            }
+            catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException || ex is JsonException)
+            {
+                TryDeleteFileQuietly(tempDownloadPath);
+                return new CliInstallResult
+                {
+                    Success = false,
+                    Status = CliInstallStatus.NetworkError,
+                    ExecutablePath = binExePath,
+                    Message = $"Could not download kticket.exe from GitHub: {ex.Message}"
+                };
+            }
+            catch (Exception ex)
+            {
+                TryDeleteFileQuietly(tempDownloadPath);
+                return new CliInstallResult
+                {
+                    Success = false,
+                    Status = CliInstallStatus.Error,
+                    ExecutablePath = binExePath,
+                    Message = $"Failed to install kticket.exe: {ex.Message}"
+                };
+            }
+            finally
+            {
+                if (ownsClient)
+                {
+                    client.Dispose();
+                }
+            }
+        }
+
+        public static CliInstallResult AddToUserPath()
+        {
+            return AddToUserPath(CliInstallEnvironment.Default);
+        }
+
+        internal static CliInstallResult AddToUserPath(CliInstallEnvironment env)
+        {
+            string binExePath = Path.Combine(env.BinDirectory, "kticket.exe");
+            bool ok = EnsurePathRegistered(env.BinDirectory, env);
+            return new CliInstallResult
+            {
+                Success = ok,
+                Status = ok ? CliInstallStatus.PathAdded : CliInstallStatus.PathRegistrationFailed,
+                ExecutablePath = binExePath,
+                Message = ok
+                    ? $"Added {env.BinDirectory} to Windows User PATH."
+                    : $"Could not register {env.BinDirectory} in the Windows User PATH."
+            };
+        }
+
+        public static CliInstallResult RemoveFromUserPath()
+        {
+            return RemoveFromUserPath(CliInstallEnvironment.Default);
+        }
+
+        internal static CliInstallResult RemoveFromUserPath(CliInstallEnvironment env)
+        {
+            string binExePath = Path.Combine(env.BinDirectory, "kticket.exe");
+            bool ok = RemovePathEntry(env.BinDirectory, env);
+            return new CliInstallResult
+            {
+                Success = ok,
+                Status = ok ? CliInstallStatus.PathRemoved : CliInstallStatus.Error,
+                ExecutablePath = binExePath,
+                Message = ok
+                    ? $"Removed {env.BinDirectory} from Windows User PATH."
+                    : $"Could not update Windows User PATH."
+            };
+        }
+
+        public static CliInstallResult RemoveCli()
+        {
+            return RemoveCli(CliInstallEnvironment.Default);
+        }
+
+        internal static CliInstallResult RemoveCli(CliInstallEnvironment env)
+        {
+            string binExePath = Path.Combine(env.BinDirectory, "kticket.exe");
+            bool ok = UninstallCli(env);
+            if (File.Exists(binExePath))
+            {
+                return new CliInstallResult
+                {
+                    Success = false,
+                    Status = CliInstallStatus.LockedUpdatePending,
+                    IsLocked = true,
+                    ExecutablePath = binExePath,
+                    Message = "kticket.exe could not be deleted because it is currently in use by a running process."
+                };
+            }
+
+            return new CliInstallResult
+            {
+                Success = ok,
+                Status = ok ? CliInstallStatus.Removed : CliInstallStatus.Error,
+                ExecutablePath = binExePath,
+                Message = ok
+                    ? "Removed kticket CLI and cleaned up User PATH registration."
+                    : "Could not fully remove kticket CLI."
+            };
+        }
+
+        public static bool TryParseSha256ForFile(string checksumContent, string fileName, out string sha256Hex)
+        {
+            sha256Hex = "";
+            if (string.IsNullOrWhiteSpace(checksumContent))
+            {
+                return false;
+            }
+
+            var lines = checksumContent.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line) || line.StartsWith('#'))
+                {
+                    continue;
+                }
+
+                // Bare 64-char hex checksum (typical for single-asset .sha256 files)
+                if (IsSha256Hex(line))
+                {
+                    sha256Hex = line.ToLowerInvariant();
+                    return true;
+                }
+
+                // Format: SHA256 (kticket.exe) = <hash>
+                int eqIdx = line.IndexOf('=');
+                if (eqIdx > 0 && line.StartsWith("SHA256", StringComparison.OrdinalIgnoreCase))
+                {
+                    string left = line.Substring(0, eqIdx);
+                    string right = line.Substring(eqIdx + 1).Trim();
+                    if (left.Contains(fileName, StringComparison.OrdinalIgnoreCase) && IsSha256Hex(right))
+                    {
+                        sha256Hex = right.ToLowerInvariant();
+                        return true;
+                    }
+                }
+
+                // Format: <hash>  kticket.exe or <hash> *kticket.exe
+                string[] parts = line.Split(new[] { ' ', '\t' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 2 && IsSha256Hex(parts[0]))
+                {
+                    string target = parts[1].Trim().TrimStart('*');
+                    string targetName = Path.GetFileName(target);
+                    if (string.Equals(targetName, fileName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(target, fileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sha256Hex = parts[0].ToLowerInvariant();
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsSha256Hex(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length != 64)
+            {
+                return false;
+            }
+
+            foreach (char c in value)
+            {
+                bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!isHex)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static void TryDeleteFileQuietly(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch { }
         }
 
         public static bool EnsureInstalledAndRegistered()

@@ -5,6 +5,7 @@ namespace KerkenezTicket.Models
 {
     public enum TicketStatus
     {
+        Draft,
         Backlog,
         Todo,
         Doing,
@@ -16,6 +17,7 @@ namespace KerkenezTicket.Models
     {
         public static string ToKey(this TicketStatus status) => status switch
         {
+            TicketStatus.Draft => "draft",
             TicketStatus.Backlog => "backlog",
             TicketStatus.Todo => "todo",
             TicketStatus.Doing => "doing",
@@ -26,6 +28,7 @@ namespace KerkenezTicket.Models
 
         public static string ToDisplayName(this TicketStatus status) => status switch
         {
+            TicketStatus.Draft => "Draft",
             TicketStatus.Backlog => "Backlog",
             TicketStatus.Todo => "To Do",
             TicketStatus.Doing => "Doing",
@@ -36,6 +39,7 @@ namespace KerkenezTicket.Models
 
         public static Color GetBadgeColor(this TicketStatus status) => status switch
         {
+            TicketStatus.Draft => Color.FromArgb(100, 116, 139),     // Muted Slate
             TicketStatus.Backlog => Color.FromArgb(114, 9, 183),     // Violet / Purple
             TicketStatus.Todo => Color.FromArgb(70, 130, 180),       // Steel Blue
             TicketStatus.Doing => Color.FromArgb(220, 130, 20),      // Amber / Orange
@@ -46,6 +50,7 @@ namespace KerkenezTicket.Models
 
         public static Color GetBadgeBgColor(this TicketStatus status) => status switch
         {
+            TicketStatus.Draft => Color.FromArgb(241, 245, 249),
             TicketStatus.Backlog => Color.FromArgb(245, 235, 255),
             TicketStatus.Todo => Color.FromArgb(235, 243, 250),
             TicketStatus.Doing => Color.FromArgb(254, 244, 230),
@@ -56,6 +61,7 @@ namespace KerkenezTicket.Models
 
         public static string GetGlyph(this TicketStatus status) => status switch
         {
+            TicketStatus.Draft => "\uE70F",     // Edit / draft pen
             TicketStatus.Backlog => "\uE81C",   // Archive / backlog / clipboard
             TicketStatus.Todo => "\uE71D",      // Circle / task
             TicketStatus.Doing => "\uE768",     // Play / in-progress
@@ -64,20 +70,64 @@ namespace KerkenezTicket.Models
             _ => "\uE71D"
         };
 
+        public static bool TryParseStatus(string? value, out TicketStatus status)
+        {
+            status = TicketStatus.Todo;
+            if (string.IsNullOrWhiteSpace(value)) return false;
+
+            string normalized = value.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "").Replace("_", "");
+            switch (normalized)
+            {
+                case "draft":
+                case "drafts":
+                case "wipdraft":
+                    status = TicketStatus.Draft;
+                    return true;
+                case "backlog":
+                case "later":
+                case "icebox":
+                case "future":
+                case "planning":
+                    status = TicketStatus.Backlog;
+                    return true;
+                case "todo":
+                case "open":
+                case "pending":
+                    status = TicketStatus.Todo;
+                    return true;
+                case "doing":
+                case "inprogress":
+                case "progress":
+                case "active":
+                case "working":
+                case "wip":
+                    status = TicketStatus.Doing;
+                    return true;
+                case "done":
+                case "completed":
+                case "resolved":
+                case "closed":
+                case "finish":
+                case "finished":
+                    status = TicketStatus.Done;
+                    return true;
+                case "killed":
+                case "kill":
+                case "cancelled":
+                case "canceled":
+                case "dropped":
+                case "wontfix":
+                case "dead":
+                    status = TicketStatus.Killed;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         public static TicketStatus ParseStatus(string? value)
         {
-            if (string.IsNullOrWhiteSpace(value)) return TicketStatus.Todo;
-            string normalized = value.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "").Replace("_", "");
-
-            return normalized switch
-            {
-                "backlog" or "later" or "icebox" or "future" or "planning" => TicketStatus.Backlog,
-                "todo" or "open" or "pending" => TicketStatus.Todo,
-                "doing" or "inprogress" or "progress" or "active" or "working" or "wip" => TicketStatus.Doing,
-                "done" or "completed" or "resolved" or "closed" or "finish" or "finished" => TicketStatus.Done,
-                "killed" or "kill" or "cancelled" or "canceled" or "dropped" or "wontfix" or "dead" => TicketStatus.Killed,
-                _ => TicketStatus.Todo
-            };
+            return TryParseStatus(value, out var status) ? status : TicketStatus.Todo;
         }
     }
 }

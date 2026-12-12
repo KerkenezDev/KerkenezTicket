@@ -14,6 +14,7 @@ namespace KerkenezTicket.UI.Controls
         public const int CollapsedWidth = 60;
 
         public event EventHandler<int>? TabChanged;
+        public event EventHandler? NewTicketClicked;
         public event EventHandler<bool>? CollapsedChanged;
         public event EventHandler? LiveLogsClicked;
 
@@ -276,6 +277,11 @@ namespace KerkenezTicket.UI.Controls
             {
                 if (GetTabRect(i).Contains(e.Location))
                 {
+                    if (i == 1)
+                    {
+                        NewTicketClicked?.Invoke(this, EventArgs.Empty);
+                        return;
+                    }
                     SelectedIndex = i;
                     return;
                 }

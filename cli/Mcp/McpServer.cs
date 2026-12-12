@@ -28,10 +28,67 @@ namespace KerkenezTicket.CLI.Mcp
 
         private static readonly JsonDocument EmptyObjectDocument = JsonDocument.Parse("{}");
 
-        public static int Run()
+        public static int Run(string[]? args = null)
         {
             try
             {
+                string? dataDirOverride = null;
+                string? dbOverride = null;
+                string? accountOverride = null;
+
+                if (args != null)
+                {
+                    for (int i = 0; i < args.Length; i++)
+                    {
+                        string arg = args[i];
+                        if (arg.Equals("--data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        {
+                            dataDirOverride = args[++i];
+                        }
+                        else if (arg.StartsWith("--data-dir=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            dataDirOverride = arg.Substring("--data-dir=".Length);
+                        }
+                        else if (arg.Equals("--db", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        {
+                            dbOverride = args[++i];
+                        }
+                        else if (arg.StartsWith("--db=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            dbOverride = arg.Substring("--db=".Length);
+                        }
+                        else if (arg.Equals("--account", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        {
+                            accountOverride = args[++i];
+                        }
+                        else if (arg.StartsWith("--account=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            accountOverride = arg.Substring("--account=".Length);
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(dataDirOverride))
+                {
+                    Environment.SetEnvironmentVariable("KTICKET_DATA_DIR", Path.GetFullPath(dataDirOverride.Trim()));
+                }
+
+                string? requestedAccount = !string.IsNullOrWhiteSpace(accountOverride)
+                    ? accountOverride.Trim()
+                    : Environment.GetEnvironmentVariable("KTICKET_ACCOUNT")?.Trim();
+
+                AccountService.EnsureInitialized();
+                if (!AccountService.TryResolveAccount(requestedAccount, out var resolvedProfile, out string? accErr) || resolvedProfile == null)
+                {
+                    Console.Error.WriteLine($"[kticket --mcp] {accErr ?? "Account not found."}");
+                    return CliExitCode.NotFound;
+                }
+
+                if (!string.IsNullOrWhiteSpace(requestedAccount))
+                {
+                    AccountService.SetActiveAccount(resolvedProfile.Id, persist: false);
+                }
+
                 using Stream stdin = Console.OpenStandardInput();
                 using Stream stdout = Console.OpenStandardOutput();
 
@@ -47,8 +104,27 @@ namespace KerkenezTicket.CLI.Mcp
                 };
 
                 var config = new ConfigService();
-                var db = new TicketDatabaseService();
-                var registry = new McpToolRegistry(db, config);
+                string resolvedDbPath;
+                if (!string.IsNullOrWhiteSpace(dbOverride))
+                {
+                    resolvedDbPath = Path.GetFullPath(dbOverride.Trim());
+                }
+                else if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("KTICKET_DATA_DIR")) &&
+                         !string.IsNullOrWhiteSpace(config.Settings.DatabasePath))
+                {
+                    resolvedDbPath = config.Settings.DatabasePath;
+                }
+                else
+                {
+                    resolvedDbPath = ConfigService.DatabaseFilePath;
+                }
+
+                var db = new TicketDatabaseService(resolvedDbPath)
+                {
+                    RecordSyncOutbox = config.Settings.Sync?.Enabled ?? false,
+                    LocalDeviceId = string.IsNullOrWhiteSpace(config.Settings.Sync?.DeviceId) ? "local" : config.Settings.Sync.DeviceId
+                };
+                var registry = new McpToolRegistry(db, config, resolvedProfile.Id, resolvedDbPath);
 
                 string? line;
                 while ((line = reader.ReadLine()) != null)
