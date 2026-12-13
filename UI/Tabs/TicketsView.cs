@@ -4258,6 +4258,8 @@ namespace KerkenezTicket.UI.Tabs
             private const int WM_MOUSEWHEEL = 0x020A;
             private const int SB_VERT = 1;
             private const int SIF_ALL = 0x17;
+            private const int GWL_STYLE = -16;
+            private const int WS_VSCROLL = 0x00200000;
 
             [StructLayout(LayoutKind.Sequential)]
             private struct SCROLLINFO
@@ -4277,9 +4279,18 @@ namespace KerkenezTicket.UI.Tabs
             [DllImport("user32.dll")]
             private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+            [DllImport("user32.dll")]
+            private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
             private bool CanScroll(int delta)
             {
-                if (!this.Multiline || !this.IsHandleCreated) return false;
+                if (!this.Multiline || !this.IsHandleCreated || delta == 0) return false;
+
+                int style = GetWindowLong(this.Handle, GWL_STYLE);
+                if ((style & WS_VSCROLL) == 0)
+                {
+                    return false;
+                }
 
                 var si = new SCROLLINFO();
                 si.cbSize = Marshal.SizeOf<SCROLLINFO>();
@@ -4325,13 +4336,21 @@ namespace KerkenezTicket.UI.Tabs
                         SendMessage(TargetScrollControl.Handle, WM_MOUSEWHEEL, m.WParam, m.LParam);
                         int afterY = -TargetScrollControl.AutoScrollPosition.Y;
 
-                        if (beforeY == afterY)
+                        if (beforeY == afterY && TargetScrollControl.VerticalScroll.Visible)
                         {
                             int scrollLines = SystemInformation.MouseWheelScrollLines;
                             if (scrollLines <= 0) scrollLines = 3;
-                            int step = (delta / 120) * scrollLines * 24;
-                            int newY = Math.Max(0, beforeY - step);
-                            TargetScrollControl.AutoScrollPosition = new Point(-TargetScrollControl.AutoScrollPosition.X, newY);
+                            int step = (int)Math.Round((delta / 120.0) * scrollLines * 24.0);
+                            if (step == 0 && delta != 0)
+                            {
+                                step = Math.Sign(delta) * 12;
+                            }
+                            int maxY = Math.Max(0, TargetScrollControl.VerticalScroll.Maximum - TargetScrollControl.VerticalScroll.LargeChange + 1);
+                            int newY = Math.Clamp(beforeY - step, 0, maxY);
+                            if (newY != beforeY)
+                            {
+                                TargetScrollControl.AutoScrollPosition = new Point(-TargetScrollControl.AutoScrollPosition.X, newY);
+                            }
                         }
                     }
                     return;

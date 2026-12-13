@@ -12,6 +12,8 @@ namespace KerkenezTicket.UI.Controls
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int SB_VERT = 1;
         private const int SIF_ALL = 0x17;
+        private const int GWL_STYLE = -16;
+        private const int WS_VSCROLL = 0x00200000;
 
         private bool _isUpdatingHeight = false;
         private int _minHeight = 80;
@@ -41,6 +43,9 @@ namespace KerkenezTicket.UI.Controls
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
         [DllImport("user32.dll")]
         private static extern bool HideCaret(IntPtr hWnd);
@@ -157,7 +162,13 @@ namespace KerkenezTicket.UI.Controls
 
         private bool CanScroll(int delta)
         {
-            if (!this.IsHandleCreated) return false;
+            if (!this.IsHandleCreated || delta == 0) return false;
+
+            int style = GetWindowLong(this.Handle, GWL_STYLE);
+            if ((style & WS_VSCROLL) == 0)
+            {
+                return false;
+            }
 
             var si = new SCROLLINFO
             {
@@ -170,15 +181,45 @@ namespace KerkenezTicket.UI.Controls
                 return false;
             }
 
-            if (si.nPage <= 0 || si.nMax <= si.nMin || si.nMax < (int)si.nPage)
+            if (si.nPage <= 0 || si.nMax <= si.nMin || si.nMax <= si.nPage)
             {
                 return false;
             }
 
-            int maxPos = si.nMax - (int)si.nPage + 1;
+            // RichEdit vertical SCROLLINFO uses exclusive pixel extent, so the bottom-most nPos is nMax - nPage.
+            int maxPos = Math.Max(si.nMin, si.nMax - si.nPage);
             if (delta > 0) return si.nPos > si.nMin;
             if (delta < 0) return si.nPos < maxPos;
             return false;
+        }
+
+        private void ForwardMouseWheelToTarget(ref Message m, short delta)
+        {
+            if (TargetScrollControl == null || !TargetScrollControl.IsHandleCreated)
+            {
+                return;
+            }
+
+            int beforeY = -TargetScrollControl.AutoScrollPosition.Y;
+            SendMessage(TargetScrollControl.Handle, WM_MOUSEWHEEL, m.WParam, m.LParam);
+            int afterY = -TargetScrollControl.AutoScrollPosition.Y;
+
+            if (beforeY == afterY && TargetScrollControl.VerticalScroll.Visible)
+            {
+                int scrollLines = SystemInformation.MouseWheelScrollLines;
+                if (scrollLines <= 0) scrollLines = 3;
+                int step = (int)Math.Round((delta / 120.0) * scrollLines * 24.0);
+                if (step == 0 && delta != 0)
+                {
+                    step = Math.Sign(delta) * 12;
+                }
+                int maxY = Math.Max(0, TargetScrollControl.VerticalScroll.Maximum - TargetScrollControl.VerticalScroll.LargeChange + 1);
+                int newY = Math.Clamp(beforeY - step, 0, maxY);
+                if (newY != beforeY)
+                {
+                    TargetScrollControl.AutoScrollPosition = new Point(-TargetScrollControl.AutoScrollPosition.X, newY);
+                }
+            }
         }
 
         protected override void WndProc(ref Message m)
@@ -192,21 +233,7 @@ namespace KerkenezTicket.UI.Controls
                     return;
                 }
 
-                if (TargetScrollControl != null && TargetScrollControl.IsHandleCreated)
-                {
-                    int beforeY = -TargetScrollControl.AutoScrollPosition.Y;
-                    SendMessage(TargetScrollControl.Handle, WM_MOUSEWHEEL, m.WParam, m.LParam);
-                    int afterY = -TargetScrollControl.AutoScrollPosition.Y;
-
-                    if (beforeY == afterY)
-                    {
-                        int scrollLines = SystemInformation.MouseWheelScrollLines;
-                        if (scrollLines <= 0) scrollLines = 3;
-                        int step = (delta / 120) * scrollLines * 24;
-                        int newY = Math.Max(0, beforeY - step);
-                        TargetScrollControl.AutoScrollPosition = new Point(-TargetScrollControl.AutoScrollPosition.X, newY);
-                    }
-                }
+                ForwardMouseWheelToTarget(ref m, delta);
                 return;
             }
 
