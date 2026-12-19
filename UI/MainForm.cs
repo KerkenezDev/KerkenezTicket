@@ -367,6 +367,11 @@ namespace KerkenezTicket.UI
                 return;
             }
 
+            if (index != 0)
+            {
+                _ticketsView.FlushPendingDraft();
+            }
+
             if (index >= 0 && index < 5)
             {
                 _sidebar.SelectedIndex = index;

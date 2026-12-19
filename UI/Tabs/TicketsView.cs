@@ -57,13 +57,15 @@ namespace KerkenezTicket.UI.Tabs
         // Right Detail Panel & Sticky Top Bar
         private Panel _pnlDetailContainer = null!;
         private Panel _pnlDetailTopBar = null!;
-        private FlowLayoutPanel _flowTopLeft = null!;
         private FlowLayoutPanel _flowTopRight = null!;
         private ExpandToggleButton _btnToggleExpand = null!;
         private Label _lblExpandedHint = null!;
         private Button _btnInlineSave = null!;
         private Button _btnInlineCancel = null!;
         private ToolTip _detailTopToolTip = null!;
+        private string _lastHintTooltip = "";
+        private string _lastSaveTooltip = "";
+        private string _lastCancelTooltip = "";
         private Panel _pnlDetailScroll = null!;
         private FlowLayoutPanel _detailFlow = null!;
         private bool _isUpdatingDetailLayout = false;
@@ -179,6 +181,9 @@ namespace KerkenezTicket.UI.Tabs
         private enum MarkdownEditMode { Write, Preview, Split }
         private bool _isEditingInline = false;
         private bool _isEditingDraft = false;
+        private bool _isNewlyCreatedDraft = false;
+        private string? _previousTicketIdBeforeNewDraft = null;
+        private bool _wasExpandedBeforeNewDraft = false;
         private bool _isPopulatingEditControls = false;
         private MarkdownEditMode _descEditMode = MarkdownEditMode.Write;
         private bool _notesPreviewActive = false;
@@ -602,47 +607,47 @@ namespace KerkenezTicket.UI.Tabs
                 }
             };
 
-            _flowTopLeft = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Left,
-                AutoSize = true,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                Margin = new Padding(0),
-                Padding = new Padding(0)
-            };
+            _pnlDetailTopBar.Resize += (s, e) => LayoutDetailTopBar();
 
             _lblExpandedHint = new Label
             {
                 Text = "✏️ Editing ticket • Ctrl+S to save",
-                AutoSize = true,
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleLeft,
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(51, 65, 85),
-                Margin = new Padding(0, 5, 8, 0),
+                BackColor = Color.FromArgb(248, 249, 250),
+                Dock = DockStyle.None,
+                Margin = new Padding(0),
                 Visible = false
             };
-            _flowTopLeft.Controls.Add(_lblExpandedHint);
 
             _flowTopRight = new FlowLayoutPanel
             {
-                Dock = DockStyle.Right,
+                Dock = DockStyle.None,
                 AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
+                BackColor = Color.FromArgb(248, 249, 250),
                 Margin = new Padding(0),
                 Padding = new Padding(0)
             };
 
             _btnInlineSave = new Button
             {
-                Text = "💾 Save Changes",
-                AutoSize = true,
-                Height = 28,
-                Padding = new Padding(10, 0, 10, 0),
+                Text = "💾",
+                AccessibleName = "Save Changes",
+                AutoSize = false,
+                Size = new Size(34, 28),
+                Padding = new Padding(0),
+                TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = Color.FromArgb(0, 102, 204),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
                 Cursor = Cursors.Hand,
                 Margin = new Padding(0, 0, 6, 0),
                 Visible = false
@@ -654,6 +659,7 @@ namespace KerkenezTicket.UI.Tabs
             {
                 Text = "Cancel",
                 AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Height = 28,
                 Padding = new Padding(10, 0, 10, 0),
                 BackColor = Color.White,
@@ -670,8 +676,9 @@ namespace KerkenezTicket.UI.Tabs
             _flowTopRight.Controls.Add(_btnInlineSave);
             _flowTopRight.Controls.Add(_btnInlineCancel);
 
-            _pnlDetailTopBar.Controls.Add(_flowTopLeft);
+            _pnlDetailTopBar.Controls.Add(_lblExpandedHint);
             _pnlDetailTopBar.Controls.Add(_flowTopRight);
+            _flowTopRight.BringToFront();
 
             _detailTopToolTip = new ToolTip();
 
@@ -2223,6 +2230,12 @@ namespace KerkenezTicket.UI.Tabs
             ApplySelectionChange();
 
             // Update bottom status strip metrics
+            UpdateStatusMetrics();
+        }
+
+        private void UpdateStatusMetrics()
+        {
+            string? app = _selectedAppFilter.Equals("all apps", StringComparison.OrdinalIgnoreCase) || _selectedAppFilter.Equals("all", StringComparison.OrdinalIgnoreCase) ? null : _selectedAppFilter;
             var stats = _dbService.GetStatistics(app);
             string statusMsg = $"Showing {_loadedTickets.Count} tickets";
             string metrics = stats.Draft > 0
@@ -2257,7 +2270,7 @@ namespace KerkenezTicket.UI.Tabs
                     return;
                 }
 
-                if (!CancelInlineEdit())
+                if (!CancelInlineEdit(refreshListOnDraftDelete: false))
                 {
                     if (_currentTicket != null)
                     {
@@ -2278,6 +2291,8 @@ namespace KerkenezTicket.UI.Tabs
                     }
                     return;
                 }
+
+                count = _lvTickets.SelectedItems.Count;
             }
 
             if (count > 1)
@@ -2342,6 +2357,9 @@ namespace KerkenezTicket.UI.Tabs
             _currentTicket = ticket;
             _isEditingInline = false;
             _isEditingDraft = false;
+            _isNewlyCreatedDraft = false;
+            _previousTicketIdBeforeNewDraft = null;
+            _wasExpandedBeforeNewDraft = false;
             _editingBaselineTicket = null;
             _previewDebounceTimer.Stop();
             _draftAutoSaveTimer.Stop();
@@ -2574,6 +2592,7 @@ namespace KerkenezTicket.UI.Tabs
                     _dbService.DeleteAttachment(att.Id);
                     RenderDetailAttachments();
                     ApplyFilters();
+                    RefreshInlineCancelButtonIfChanged();
                 }
             };
 
@@ -2669,6 +2688,7 @@ namespace KerkenezTicket.UI.Tabs
                 }
                 RenderDetailAttachments();
                 ApplyFilters();
+                RefreshInlineCancelButtonIfChanged();
             }
         }
 
@@ -2691,6 +2711,7 @@ namespace KerkenezTicket.UI.Tabs
                         LogService.Success("Attachments", $"Pasted screenshot {att.FileName} into {_currentTicket.FormattedId}");
                         RenderDetailAttachments();
                         ApplyFilters();
+                        RefreshInlineCancelButtonIfChanged();
                         return;
                     }
                 }
@@ -2738,6 +2759,7 @@ namespace KerkenezTicket.UI.Tabs
                     }
                     RenderDetailAttachments();
                     ApplyFilters();
+                    RefreshInlineCancelButtonIfChanged();
                 }
             }
         }
@@ -3087,15 +3109,30 @@ namespace KerkenezTicket.UI.Tabs
 
             float scale = (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f;
             int minEditBtnH = (int)Math.Round(28 * scale);
-            int saveH = _btnInlineSave != null ? Math.Max(minEditBtnH, _btnInlineSave.PreferredSize.Height) : minEditBtnH;
+            int saveBtnW = (int)Math.Round(34 * scale);
             int cancelH = _btnInlineCancel != null ? Math.Max(minEditBtnH, _btnInlineCancel.PreferredSize.Height) : minEditBtnH;
-            int maxBtnH = Math.Max(saveH, cancelH);
+            int maxBtnH = Math.Max(minEditBtnH, cancelH);
 
-            if (_btnInlineSave != null && _btnInlineSave.Height != maxBtnH) _btnInlineSave.Height = maxBtnH;
-            if (_btnInlineCancel != null && _btnInlineCancel.Height != maxBtnH) _btnInlineCancel.Height = maxBtnH;
+            int targetSaveW = Math.Max(saveBtnW, maxBtnH);
+            if (_btnInlineSave != null && (_btnInlineSave.Width != targetSaveW || _btnInlineSave.Height != maxBtnH))
+            {
+                _btnInlineSave.Size = new Size(targetSaveW, maxBtnH);
+            }
+            if (_btnInlineCancel != null)
+            {
+                if (_btnInlineCancel.MinimumSize.Height != maxBtnH)
+                {
+                    _btnInlineCancel.MinimumSize = new Size(0, maxBtnH);
+                }
+                if (_btnInlineCancel.Height != maxBtnH)
+                {
+                    _btnInlineCancel.Height = maxBtnH;
+                }
+            }
 
             int padX = (int)Math.Round(16 * scale);
             int padY = (int)Math.Round(7 * scale);
+            int gap = (int)Math.Round(8 * scale);
             _pnlDetailTopBar.Padding = new Padding(padX, padY, padX, padY + 1);
             int targetTopH = maxBtnH + padY * 2 + 2;
             if (_pnlDetailTopBar.Height != targetTopH)
@@ -3103,10 +3140,131 @@ namespace KerkenezTicket.UI.Tabs
                 _pnlDetailTopBar.Height = targetTopH;
             }
 
+            int barW = _pnlDetailTopBar.ClientSize.Width > 0 ? _pnlDetailTopBar.ClientSize.Width : _pnlDetailTopBar.Width;
+            int rightLeft = Math.Max(padX, barW - padX);
+
+            if (_flowTopRight != null)
+            {
+                _flowTopRight.PerformLayout();
+                Size rightPref = _flowTopRight.GetPreferredSize(Size.Empty);
+                int rightW = Math.Max(0, rightPref.Width);
+                int rightH = Math.Max(maxBtnH, rightPref.Height);
+                rightLeft = Math.Max(padX, barW - padX - rightW);
+                int rightTop = Math.Max(0, (targetTopH - 1 - rightH) / 2);
+                _flowTopRight.Bounds = new Rectangle(rightLeft, rightTop, rightW, rightH);
+                _flowTopRight.BringToFront();
+            }
+
             if (_lblExpandedHint != null)
             {
-                int hintMarginTop = Math.Max(0, (maxBtnH - _lblExpandedHint.Height) / 2);
-                _lblExpandedHint.Margin = new Padding(0, hintMarginTop, (int)Math.Round(8 * scale), 0);
+                int availHintW = Math.Max(0, rightLeft - padX - gap);
+                UpdateExpandedHintTextForWidth(availHintW);
+                int hintTop = Math.Max(0, (targetTopH - 1 - maxBtnH) / 2);
+                _lblExpandedHint.Bounds = new Rectangle(padX, hintTop, availHintW, maxBtnH);
+            }
+        }
+
+        private void UpdateExpandedHintTextForWidth(int availHintW)
+        {
+            if (_lblExpandedHint == null) return;
+
+            string fullText;
+            string mediumText;
+            string shortText;
+
+            if (_currentTicket != null)
+            {
+                if (_isEditingDraft)
+                {
+                    fullText = $"📝 Drafting {_currentTicket.FormattedId} (auto-saved) • Ctrl+S to save";
+                    mediumText = $"📝 Drafting {_currentTicket.FormattedId} (auto-saved)";
+                    shortText = $"📝 Drafting {_currentTicket.FormattedId}";
+                }
+                else
+                {
+                    fullText = $"✏️ Editing {_currentTicket.FormattedId} • Ctrl+S to save";
+                    mediumText = fullText;
+                    shortText = $"✏️ Editing {_currentTicket.FormattedId}";
+                }
+            }
+            else
+            {
+                fullText = "✏️ Editing ticket • Ctrl+S to save";
+                mediumText = fullText;
+                shortText = "✏️ Editing ticket";
+            }
+
+            string chosen = shortText;
+            var flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            var maxSize = new Size(int.MaxValue, int.MaxValue);
+            if (TextRenderer.MeasureText(fullText, _lblExpandedHint.Font, maxSize, flags).Width <= availHintW)
+            {
+                chosen = fullText;
+            }
+            else if (!string.Equals(mediumText, fullText, StringComparison.Ordinal) &&
+                     TextRenderer.MeasureText(mediumText, _lblExpandedHint.Font, maxSize, flags).Width <= availHintW)
+            {
+                chosen = mediumText;
+            }
+
+            if (!string.Equals(_lblExpandedHint.Text, chosen, StringComparison.Ordinal))
+            {
+                _lblExpandedHint.Text = chosen;
+            }
+
+            if (!string.Equals(_lastHintTooltip, fullText, StringComparison.Ordinal))
+            {
+                _lastHintTooltip = fullText;
+                _detailTopToolTip.SetToolTip(_lblExpandedHint, fullText);
+            }
+        }
+
+        private bool UpdateInlineCancelButtonState()
+        {
+            if (_btnInlineCancel == null) return false;
+
+            string newText;
+            string newTooltip;
+            if (_isEditingDraft)
+            {
+                if (IsUnchangedNewDraft())
+                {
+                    newText = "Cancel";
+                    newTooltip = "Discard empty draft (Esc)";
+                }
+                else
+                {
+                    newText = "Keep Draft";
+                    newTooltip = "Keep as draft and close editor (Esc)";
+                }
+            }
+            else
+            {
+                newText = "Cancel";
+                newTooltip = "Cancel editing (Esc)";
+            }
+
+            bool textChanged = !string.Equals(_btnInlineCancel.Text, newText, StringComparison.Ordinal);
+            if (textChanged)
+            {
+                _btnInlineCancel.Text = newText;
+            }
+
+            if (!string.Equals(_lastCancelTooltip, newTooltip, StringComparison.Ordinal))
+            {
+                _lastCancelTooltip = newTooltip;
+                _detailTopToolTip.SetToolTip(_btnInlineCancel, newTooltip);
+            }
+
+            return textChanged;
+        }
+
+        private void RefreshInlineCancelButtonIfChanged()
+        {
+            if (!_isEditingInline || !_isEditingDraft) return;
+            if (UpdateInlineCancelButtonState())
+            {
+                LayoutDetailTopBar();
             }
         }
 
@@ -3147,13 +3305,15 @@ namespace KerkenezTicket.UI.Tabs
             _pnlDetailTopBar.Visible = _isEditingInline;
             _btnInlineSave.Visible = _isEditingInline;
             _btnInlineCancel.Visible = _isEditingInline;
-            _btnInlineSave.Text = _isEditingDraft ? "💾 Save Ticket" : "💾 Save Changes";
-            _btnInlineCancel.Text = _isEditingDraft ? "Keep Draft" : "Cancel";
-            _lblExpandedHint.Text = _currentTicket != null
-                ? (_isEditingDraft
-                    ? $"📝 Drafting {_currentTicket.FormattedId} (auto-saved) • Ctrl+S to save"
-                    : $"✏️ Editing {_currentTicket.FormattedId} • Ctrl+S to save")
-                : "✏️ Editing ticket • Ctrl+S to save";
+            _btnInlineSave.Text = "💾";
+            string saveLabel = _isEditingDraft ? "Save Ticket (Ctrl+S)" : "Save Changes (Ctrl+S)";
+            _btnInlineSave.AccessibleName = _isEditingDraft ? "Save Ticket" : "Save Changes";
+            if (!string.Equals(_lastSaveTooltip, saveLabel, StringComparison.Ordinal))
+            {
+                _lastSaveTooltip = saveLabel;
+                _detailTopToolTip.SetToolTip(_btnInlineSave, saveLabel);
+            }
+            UpdateInlineCancelButtonState();
             _lblExpandedHint.Visible = _isEditingInline;
 
             if (_isEditingInline)
@@ -3184,16 +3344,31 @@ namespace KerkenezTicket.UI.Tabs
 
         public void StartNewDraftTicket()
         {
+            string? prevTicketId = _currentTicket?.Id;
+            bool prevExpanded = _isDetailExpanded;
+
             if (_isEditingInline)
             {
                 if (_isEditingDraft)
                 {
-                    FlushDraftAutoSave();
-                    _draftAutoSaveTimer.Stop();
-                    _previewDebounceTimer.Stop();
-                    _isEditingInline = false;
-                    _isEditingDraft = false;
-                    _editingBaselineTicket = null;
+                    if (IsUnchangedNewDraft())
+                    {
+                        prevTicketId = _previousTicketIdBeforeNewDraft;
+                        prevExpanded = _wasExpandedBeforeNewDraft;
+                        DeleteCurrentEmptyDraft(refreshList: false, restoreExpandState: false, animateCollapse: false);
+                    }
+                    else
+                    {
+                        FlushDraftAutoSave();
+                        _draftAutoSaveTimer.Stop();
+                        _previewDebounceTimer.Stop();
+                        _isEditingInline = false;
+                        _isEditingDraft = false;
+                        _isNewlyCreatedDraft = false;
+                        _previousTicketIdBeforeNewDraft = null;
+                        _wasExpandedBeforeNewDraft = false;
+                        _editingBaselineTicket = null;
+                    }
                 }
                 else if (!CancelInlineEdit())
                 {
@@ -3254,7 +3429,9 @@ namespace KerkenezTicket.UI.Tabs
                 _pnlDetailContainer.BringToFront();
             }
 
-            EnterInlineEditMode(isDraft: true);
+            _previousTicketIdBeforeNewDraft = prevTicketId;
+            _wasExpandedBeforeNewDraft = prevExpanded;
+            EnterInlineEditMode(isDraft: true, isNewlyCreatedDraft: true);
 
             if (!_isDetailExpanded)
             {
@@ -3276,14 +3453,135 @@ namespace KerkenezTicket.UI.Tabs
         {
             if (_isEditingInline && _isEditingDraft)
             {
-                _draftAutoSaveTimer.Stop();
-                FlushDraftAutoSave();
+                if (IsUnchangedNewDraft())
+                {
+                    DeleteCurrentEmptyDraft(refreshList: false, restoreExpandState: true, animateCollapse: false);
+                }
+                else
+                {
+                    _draftAutoSaveTimer.Stop();
+                    FlushDraftAutoSave();
+                }
+            }
+        }
+
+        private bool IsUnchangedNewDraft()
+        {
+            if (!_isEditingInline || !_isEditingDraft || !_isNewlyCreatedDraft ||
+                _currentTicket == null || _editingBaselineTicket == null)
+            {
+                return false;
+            }
+
+            string curTitle = _txtEditTitle.Text.Trim();
+            bool titleUnchanged = string.IsNullOrEmpty(curTitle) ||
+                string.Equals(curTitle, _editingBaselineTicket.Title ?? "", StringComparison.Ordinal);
+
+            string curApp = (_cboEditApp.SelectedItem?.ToString() ?? "general").Trim();
+            if (string.IsNullOrWhiteSpace(curApp)) curApp = "general";
+            string baseApp = (_editingBaselineTicket.App ?? "general").Trim();
+            if (string.IsNullOrWhiteSpace(baseApp)) baseApp = "general";
+
+            string curTags = string.Join(", ", _txtEditTags.Text
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.Trim())
+                .Where(t => !string.IsNullOrEmpty(t)));
+            string baseTags = string.Join(", ", _editingBaselineTicket.Tags ?? new List<string>());
+
+            bool fieldsUnchanged =
+                titleUnchanged &&
+                string.Equals(curApp, baseApp, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_cboEditType.SelectedItem?.ToString() ?? "Bug", _editingBaselineTicket.TicketType ?? "Bug", StringComparison.OrdinalIgnoreCase) &&
+                TicketPriorityExtensions.ParsePriority(_cboEditPriority.SelectedItem?.ToString()) == _editingBaselineTicket.Priority &&
+                TicketStatusExtensions.ParseStatus(_cboEditStatus.SelectedItem?.ToString()) == TicketStatus.Todo &&
+                string.Equals(curTags, baseTags, StringComparison.Ordinal) &&
+                string.Equals(NormalizeLineEndingsForCompare(_txtEditDescription.Text), NormalizeLineEndingsForCompare(_editingBaselineTicket.Description), StringComparison.Ordinal) &&
+                string.Equals(NormalizeLineEndingsForCompare(_txtEditNotes.Text), NormalizeLineEndingsForCompare(_editingBaselineTicket.Notes), StringComparison.Ordinal);
+
+            if (!fieldsUnchanged) return false;
+
+            return _dbService.GetAttachmentsForTicket(_currentTicket.Id).Count == 0;
+        }
+
+        private void RemoveTicketFromListInPlace(string ticketId)
+        {
+            _loadedTickets.RemoveAll(t => string.Equals(t.Id, ticketId, StringComparison.OrdinalIgnoreCase));
+            if (_lvTickets == null || _lvTickets.IsDisposed) return;
+
+            for (int i = _lvTickets.Items.Count - 1; i >= 0; i--)
+            {
+                if (_lvTickets.Items[i].Tag is TicketItem rowTicket &&
+                    string.Equals(rowTicket.Id, ticketId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lvTickets.Items.RemoveAt(i);
+                }
+            }
+            _selectionDebounceTimer.Stop();
+        }
+
+        private void DeleteCurrentEmptyDraft(bool refreshList, bool restoreExpandState, bool animateCollapse = true)
+        {
+            string? deletedId = _currentTicket?.Id;
+            string? deletedFormattedId = _currentTicket?.FormattedId;
+            string? prevTicketId = _previousTicketIdBeforeNewDraft;
+            bool shouldCollapse = restoreExpandState && !_wasExpandedBeforeNewDraft && _isDetailExpanded;
+
+            _draftAutoSaveTimer.Stop();
+            _previewDebounceTimer.Stop();
+            _isEditingInline = false;
+            _isEditingDraft = false;
+            _isNewlyCreatedDraft = false;
+            _editingBaselineTicket = null;
+            _previousTicketIdBeforeNewDraft = null;
+            _wasExpandedBeforeNewDraft = false;
+            _currentTicket = null;
+
+            if (!string.IsNullOrWhiteSpace(deletedId))
+            {
+                _dbService.DeleteTicket(deletedId);
+                LogService.Info("Tickets", $"Discarded unchanged empty draft {deletedFormattedId}.");
+                RemoveTicketFromListInPlace(deletedId);
+            }
+
+            if (refreshList)
+            {
+                IEnumerable<string>? preserve =
+                    !string.IsNullOrWhiteSpace(prevTicketId) && !string.Equals(prevTicketId, deletedId, StringComparison.OrdinalIgnoreCase)
+                        ? new[] { prevTicketId }
+                        : null;
+                ApplyFilters(preserve);
+
+                if (shouldCollapse && _isDetailExpanded)
+                {
+                    if (animateCollapse && _split != null && _split.Width > 200 && this.IsHandleCreated)
+                    {
+                        StartExpandAnimation(false);
+                    }
+                    else
+                    {
+                        ApplyDetailExpandStateImmediate(false);
+                    }
+                }
+            }
+            else
+            {
+                if (shouldCollapse && _isDetailExpanded)
+                {
+                    ApplyDetailExpandStateImmediate(false);
+                }
+                UpdateStatusMetrics();
             }
         }
 
         private void ScheduleDraftAutoSave()
         {
             if (!_isEditingInline || !_isEditingDraft || _isPopulatingEditControls) return;
+            RefreshInlineCancelButtonIfChanged();
+            if (IsUnchangedNewDraft())
+            {
+                _draftAutoSaveTimer.Stop();
+                return;
+            }
             _draftAutoSaveTimer.Stop();
             _draftAutoSaveTimer.Start();
         }
@@ -3291,6 +3589,7 @@ namespace KerkenezTicket.UI.Tabs
         private void FlushDraftAutoSave()
         {
             if (!_isEditingInline || !_isEditingDraft || _currentTicket == null || _isPopulatingEditControls) return;
+            if (IsUnchangedNewDraft()) return;
 
             string title = _txtEditTitle.Text.Trim();
             if (string.IsNullOrWhiteSpace(title)) title = "New Ticket";
@@ -3343,7 +3642,7 @@ namespace KerkenezTicket.UI.Tabs
             }
         }
 
-        private void EnterInlineEditMode(bool isDraft = false)
+        private void EnterInlineEditMode(bool isDraft = false, bool isNewlyCreatedDraft = false)
         {
             if (_currentTicket == null) return;
 
@@ -3357,6 +3656,7 @@ namespace KerkenezTicket.UI.Tabs
             _editingBaselineTicket = _currentTicket.Clone();
             _isEditingInline = true;
             _isEditingDraft = isDraft || _currentTicket.Status == TicketStatus.Draft;
+            _isNewlyCreatedDraft = isNewlyCreatedDraft && _isEditingDraft;
             _draftAutoSaveTimer.Stop();
 
             _isPopulatingEditControls = true;
@@ -3471,19 +3771,34 @@ namespace KerkenezTicket.UI.Tabs
             return text.Replace("\r\n", "\n").Replace("\r", "\n").Trim();
         }
 
-        private bool CancelInlineEdit(bool force = false)
+        private bool CancelInlineEdit(bool force = false, bool refreshListOnDraftDelete = true)
         {
             if (!_isEditingInline) return true;
 
             if (_isEditingDraft)
             {
+                if (IsUnchangedNewDraft())
+                {
+                    DeleteCurrentEmptyDraft(
+                        refreshList: refreshListOnDraftDelete,
+                        restoreExpandState: refreshListOnDraftDelete,
+                        animateCollapse: true);
+                    return true;
+                }
+
                 _draftAutoSaveTimer.Stop();
                 FlushDraftAutoSave();
                 _previewDebounceTimer.Stop();
                 _isEditingInline = false;
                 _isEditingDraft = false;
+                _isNewlyCreatedDraft = false;
+                _previousTicketIdBeforeNewDraft = null;
+                _wasExpandedBeforeNewDraft = false;
                 _editingBaselineTicket = null;
-                ShowDetail(_currentTicket);
+                if (refreshListOnDraftDelete)
+                {
+                    ShowDetail(_currentTicket);
+                }
                 return true;
             }
 
@@ -3502,6 +3817,9 @@ namespace KerkenezTicket.UI.Tabs
             _draftAutoSaveTimer.Stop();
             _isEditingInline = false;
             _isEditingDraft = false;
+            _isNewlyCreatedDraft = false;
+            _previousTicketIdBeforeNewDraft = null;
+            _wasExpandedBeforeNewDraft = false;
             _editingBaselineTicket = null;
             ShowDetail(_currentTicket);
             return true;
@@ -3546,6 +3864,9 @@ namespace KerkenezTicket.UI.Tabs
             _previewDebounceTimer.Stop();
             _isEditingInline = false;
             _isEditingDraft = false;
+            _isNewlyCreatedDraft = false;
+            _previousTicketIdBeforeNewDraft = null;
+            _wasExpandedBeforeNewDraft = false;
             _editingBaselineTicket = null;
 
             LogService.Success("Tickets", wasDraft
