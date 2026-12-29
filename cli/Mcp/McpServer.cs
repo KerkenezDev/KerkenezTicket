@@ -341,10 +341,23 @@ namespace KerkenezTicket.CLI.Mcp
 
         private static string GetServerVersion()
         {
+            var infoVer = Assembly.GetExecutingAssembly()
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+                .InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(infoVer))
+            {
+                int plusIdx = infoVer.IndexOf('+');
+                string clean = (plusIdx > 0 ? infoVer.Substring(0, plusIdx) : infoVer).Trim();
+                if (!string.IsNullOrEmpty(clean))
+                {
+                    return clean;
+                }
+            }
+
             Version? version = Assembly.GetExecutingAssembly().GetName().Version;
             if (version == null)
             {
-                return "1.0.0";
+                return "0.0.0";
             }
             return $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
         }

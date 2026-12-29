@@ -1,0 +1,111 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.3.2)'
+        required: true
+        default: 'v0.3.2'
+
+jobs:
+  build-and-release:
+    name: Build & Publish Release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve Tag & SemVer Metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $version = $tag.TrimStart('v', 'V')
+          if ($version -notmatch '^\d+\.\d+\.\d+([-.+].+)?$') {
+            throw "Invalid SemVer tag: '$tag' (parsed '$version')"
+          }
+          $isPre = ($tag -match '-(alpha|beta|rc)').ToString().ToLowerInvariant()
+          "release_tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
+          Write-Host "Release tag: $tag | Version: $version | Prerelease: $isPre"
+
+      - name: Publish Desktop App (Framework-Dependent Single-File)
+        shell: pwsh
+        run: |
+          dotnet publish KerkenezTicket.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=${{ steps.meta.outputs.version }} `
+            -o ./publish-app
+
+      - name: Publish kticket CLI (Framework-Dependent Single-File)
+        shell: pwsh
+        run: |
+          dotnet publish cli/KTicketCli.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=${{ steps.meta.outputs.version }} `
+            -o ./publish-cli
+
+      - name: Stage Assets, Verify Versions & Generate Checksums
+        shell: pwsh
+        run: |
+          $version = '${{ steps.meta.outputs.version }}'
+          $baseVer = ($version -split '[-+]')[0]
+
+          New-Item -ItemType Directory -Path ./release-assets -Force | Out-Null
+          Copy-Item ./publish-app/KerkenezTicket.exe ./release-assets/KerkenezTicket.exe -Force
+          Copy-Item ./publish-cli/kticket.exe ./release-assets/kticket.exe -Force
+
+          foreach ($exe in @('./release-assets/KerkenezTicket.exe', './release-assets/kticket.exe')) {
+            $vi = (Get-Item $exe).VersionInfo
+            Write-Host "$exe -> FileVersion=$($vi.FileVersion) | ProductVersion=$($vi.ProductVersion)"
+            if (-not $vi.FileVersion.StartsWith($baseVer)) {
+              throw "$exe FileVersion '$($vi.FileVersion)' does not start with expected '$baseVer'"
+            }
+            if (-not $vi.ProductVersion.StartsWith($version)) {
+              throw "$exe ProductVersion '$($vi.ProductVersion)' does not start with expected '$version'"
+            }
+          }
+
+          $appHash = (Get-FileHash ./release-assets/KerkenezTicket.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $cliHash = (Get-FileHash ./release-assets/kticket.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Resolve-Path ./release-assets).Path + '\kticket.exe.sha256', "$cliHash  kticket.exe`n", $utf8NoBom)
+          [System.IO.File]::WriteAllText((Resolve-Path ./release-assets).Path + '\SHA256SUMS.txt', "$appHash  KerkenezTicket.exe`n$cliHash  kticket.exe`n", $utf8NoBom)
+
+      - name: Create GitHub Release & Upload Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: Release ${{ steps.meta.outputs.release_tag }}
+          files: |
+            ./release-assets/KerkenezTicket.exe
+            ./release-assets/kticket.exe
+            ./release-assets/kticket.exe.sha256
+            ./release-assets/SHA256SUMS.txt
+          draft: false
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

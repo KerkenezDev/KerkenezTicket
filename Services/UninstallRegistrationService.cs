@@ -14,7 +14,7 @@ namespace KerkenezTicket.Services
         private const string HelpLink = "https://github.com/KerkenezDev/KerkenezTicket";
 
         /// <summary>
-        /// Gets the active application version dynamically from assembly metadata (e.g. "1.0.0").
+        /// Gets the active application version dynamically from assembly metadata (e.g. "0.3.2").
         /// </summary>
         public static string CurrentVersion
         {
@@ -46,7 +46,7 @@ namespace KerkenezTicket.Services
                 }
                 catch { }
 
-                return "1.0.0";
+                return "0.0.0";
             }
         }
 

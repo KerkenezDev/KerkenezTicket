@@ -11,10 +11,6 @@
     <Title>kticket</Title>
     <Product>Kerkenez Ticket CLI</Product>
     <Description>Command-line interface for local-first developer ticket management</Description>
-    <Version>1.0.0</Version>
-
-    <Deterministic>true</Deterministic>
-    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
   <ItemGroup>

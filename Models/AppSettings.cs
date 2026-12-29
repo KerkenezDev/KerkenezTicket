@@ -7,7 +7,7 @@ namespace KerkenezTicket.Models
     public class AppSettings
     {
         // Application Version
-        public string AppVersion { get; set; } = "1.0.0";
+        public string AppVersion { get; set; } = Services.UninstallRegistrationService.CurrentVersion;
 
         // Language / Localization ("en", "tr", etc.)
         public string Language { get; set; } = "en";
@@ -88,7 +88,7 @@ namespace KerkenezTicket.Models
         {
             return new AppSettings
             {
-                AppVersion = "1.0.0",
+                AppVersion = Services.UninstallRegistrationService.CurrentVersion,
                 Language = "en",
                 DefaultApp = "",
                 DefaultPriority = "Medium",
